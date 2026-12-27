@@ -5,6 +5,7 @@ import html
 import io
 import json
 import os
+import re
 import sqlite3
 import urllib.error
 import urllib.parse
@@ -29,6 +30,25 @@ FEEDBACK_TAB = "Feedback"
 SHOP_STATUS_TEXT = "Chủ shop vừa truy cập gần đây"
 VN_TZ = timezone(timedelta(hours=7))
 
+SOCIAL_PLATFORMS = [
+    ("social_facebook", "Facebook", "https://facebook.com/tenpage"),
+    ("social_instagram", "Instagram", "https://instagram.com/teninstagram"),
+    ("social_tiktok", "TikTok", "https://tiktok.com/@tentiktok"),
+    ("social_threads", "Threads", "https://threads.net/@tenthreads"),
+    ("social_zalo", "Zalo", "SĐT Zalo hoặc https://zalo.me/..."),
+    ("social_shopee", "Shopee", "https://shopee.vn/tenshop"),
+]
+
+SOCIAL_ICONS = {
+    "social_facebook": '<svg viewBox="0 0 24 24" width="16" height="16" fill="#1877F2" aria-hidden="true"><path d="M22 12a10 10 0 1 0-11.56 9.88v-6.99H7.9V12h2.54V9.8c0-2.5 1.49-3.89 3.77-3.89 1.09 0 2.24.2 2.24.2v2.46h-1.26c-1.24 0-1.63.77-1.63 1.56V12h2.78l-.44 2.89h-2.34v6.99A10 10 0 0 0 22 12z"/></svg>',
+    "social_instagram": '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#C13584" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="#C13584" stroke="none"/></svg>',
+    "social_tiktok": '<svg viewBox="0 0 24 24" width="16" height="16" fill="#2b2026" aria-hidden="true"><path d="M16.6 5.82A4.28 4.28 0 0 1 15.54 3h-3.09v12.4a2.59 2.59 0 0 1-2.59 2.5 2.59 2.59 0 0 1-2.59-2.59 2.59 2.59 0 0 1 3.37-2.47V9.68a5.69 5.69 0 0 0-.78-.05A5.68 5.68 0 0 0 4.18 15.3 5.68 5.68 0 0 0 9.86 21a5.68 5.68 0 0 0 5.68-5.68V9.04a7.33 7.33 0 0 0 4.28 1.37V7.33a4.28 4.28 0 0 1-3.22-1.51z"/></svg>',
+    "social_threads": '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#3a2630" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12a7 7 0 1 0-2.5 5.36"/><path d="M15.8 11.2c-.3-2.6-1.8-4-4-4-2.1 0-3.7 1.3-3.9 3.3"/><path d="M15.9 12.1c-.1 3-1.4 4.8-3.8 4.8-1.9 0-3.1-1-3.1-2.4 0-1.6 1.5-2.6 4.1-2.6 1.5 0 2.9.3 4.1.9 1.1.5 1.8 1.3 1.8 2.4"/></svg>',
+    "social_zalo": '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#0068FF"/><text x="12" y="15.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800" font-family="Arial, sans-serif">Z</text></svg>',
+    "social_shopee": '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#EE4D2D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8a3 3 0 0 1 6 0"/></svg>',
+    "other": '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#8f3c5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+}
+
 
 def get_conn():
     return sqlite3.connect(DB_NAME, timeout=10)
@@ -41,9 +61,64 @@ def sanitize_http_url(raw_url: str) -> str:
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    host = parsed.hostname or ""
+    if (
+        parsed.scheme not in ("http", "https")
+        or not host
+        or any(c.isspace() for c in parsed.netloc)
+        or ("." not in host and host != "localhost")
+    ):
         return ""
     return url
+
+
+def sanitize_zalo_url(raw_value: str) -> str:
+    val = (raw_value or "").strip()
+    if not val:
+        return ""
+    compact = re.sub(r"[\s.\-()]", "", val)
+    if re.fullmatch(r"\+?\d{8,15}", compact):
+        if compact.startswith("+84"):
+            compact = "0" + compact[3:]
+        elif compact.startswith("+"):
+            compact = compact[1:]
+        return f"https://zalo.me/{compact}"
+    return sanitize_http_url(val)
+
+
+def parse_other_socials(raw_text: str) -> tuple:
+    """Trả về (danh_sách_hợp_lệ, danh_sách_dòng_lỗi) cho các link MXH tùy chỉnh."""
+    valid_items = []
+    invalid_lines = []
+    for line in (raw_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "|" in stripped:
+            label_part, url_part = stripped.split("|", 1)
+            label = label_part.strip()
+            url = sanitize_http_url(url_part)
+        else:
+            url = sanitize_http_url(stripped)
+            host = (urllib.parse.urlsplit(url).hostname or "") if url else ""
+            label = host[4:] if host.startswith("www.") else host
+        if url and label:
+            valid_items.append(("other", label, url))
+        else:
+            invalid_lines.append(stripped)
+    return valid_items, invalid_lines
+
+
+def get_social_links(settings: dict) -> list:
+    links = []
+    for key, label, _placeholder in SOCIAL_PLATFORMS:
+        raw_val = settings.get(key, "")
+        url = sanitize_zalo_url(raw_val) if key == "social_zalo" else sanitize_http_url(raw_val)
+        if url:
+            links.append((key, label, url))
+    other_items, _ = parse_other_socials(settings.get("other_socials", ""))
+    links.extend(other_items)
+    return links
 
 
 def init_db():
@@ -102,6 +177,21 @@ def init_db():
             )
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_model_url', '')"
+            )
+            # Địa chỉ shop & các trang mạng xã hội (chỉnh trong Admin)
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('shop_address', '')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('shop_maps_link', '')"
+            )
+            for s_key, _s_label, _s_ph in SOCIAL_PLATFORMS:
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, '')",
+                    (s_key,),
+                )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('other_socials', '')"
             )
 
             # Tự động bỏ mục "Phụ kiện" khỏi database cũ đúng một lần (thay bằng tab Feedback)
@@ -987,6 +1077,100 @@ def inject_gallery_css():
   object-fit: cover;
   display: block;
 }
+/* --- KHUNG ĐỊA CHỈ & MẠNG XÃ HỘI (FOOTER) --- */
+.shop-footer-card {
+  margin-top: 34px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid #f0c2d4;
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 4px 18px rgba(182, 102, 136, 0.1);
+}
+.shop-footer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+.shop-footer-grid.single-col {
+  grid-template-columns: 1fr;
+}
+@media (max-width: 640px) {
+  .shop-footer-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .shop-footer-card {
+    padding: 16px;
+  }
+}
+.footer-block-title {
+  color: #8f3c5e;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  margin-bottom: 8px;
+}
+.footer-address-text {
+  color: #5a3546;
+  font-size: 0.94rem;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.footer-map-link, .footer-map-link:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: #fae2ec;
+  border: 1px solid #eab4ca;
+  color: #7c3554 !important;
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.footer-map-link:hover {
+  background: #f5cfe0;
+  transform: translateY(-1px);
+}
+.social-links-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.social-pill, .social-pill:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: #fff5f9;
+  border: 1px solid #ecc0d2;
+  color: #63344a !important;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  box-shadow: 0 2px 6px rgba(182, 102, 136, 0.08);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.social-pill:hover {
+  background: #fae2ec;
+  border-color: #df82a6;
+  color: #4f2236 !important;
+  transform: translateY(-1px);
+}
+.social-pill svg {
+  flex-shrink: 0;
+  display: block;
+}
+.footer-empty-hint {
+  color: #8a6073;
+  font-size: 0.9rem;
+  font-style: italic;
+}
 hr {
   border-color: #ecc2d3 !important;
 }
@@ -1255,6 +1439,62 @@ def inject_detail_css():
   color: #9b7786;
   font-size: 0.95rem;
 }
+.detail-mini-footer {
+  max-width: 480px;
+  margin: 16px auto 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid #f0c7d8;
+  text-align: center;
+}
+.detail-mini-addr {
+  color: #6e4255;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.detail-mini-map, .detail-mini-map:visited {
+  color: #b8426b !important;
+  font-size: 0.83rem;
+  font-weight: 600;
+  text-decoration: underline !important;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.detail-mini-socials {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 9px;
+}
+.detail-mini-socials.no-top {
+  margin-top: 0;
+}
+.detail-social-pill, .detail-social-pill:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #fff5f9;
+  border: 1px solid #ecc0d2;
+  color: #63344a !important;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none !important;
+}
+.detail-social-pill:hover {
+  background: #fae2ec;
+  border-color: #df82a6;
+}
+.detail-social-pill svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}
 </style>""",
         unsafe_allow_html=True,
     )
@@ -1448,6 +1688,97 @@ def render_shop_header_and_tabs(logo_path: str, all_tabs: list, selected_cat: st
     st.markdown(header_html + "".join(tabs_parts), unsafe_allow_html=True)
 
 
+def render_shop_footer(settings: dict):
+    clean_addr = (settings.get("shop_address") or "").strip()
+    clean_maps = sanitize_http_url(settings.get("shop_maps_link", ""))
+    socials = get_social_links(settings)
+    has_addr = bool(clean_addr or clean_maps)
+    has_socials = bool(socials)
+
+    if not has_addr and not has_socials:
+        safe_shop = html.escape(SHOP_NAME)
+        st.markdown(
+            f'<footer class="shop-footer-card">'
+            f'<div class="footer-block-title">📍 Địa chỉ & Mạng xã hội của {safe_shop}</div>'
+            f'<div class="footer-empty-hint">Chưa cập nhật địa chỉ và link mạng xã hội. Bạn có thể thêm trong mục Quản lý Shop (Admin).</div>'
+            f"</footer>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    sections = []
+    if has_addr:
+        addr_html = (
+            f'<div class="footer-address-text">{html.escape(clean_addr).replace(chr(10), "<br>")}</div>'
+            if clean_addr
+            else ""
+        )
+        maps_html = (
+            f'<a class="footer-map-link" href="{html.escape(clean_maps, quote=True)}" '
+            f'target="_blank" rel="noopener noreferrer">🗺️ Xem trên Google Maps</a>'
+            if clean_maps
+            else ""
+        )
+        sections.append(
+            f'<div><div class="footer-block-title">📍 Địa chỉ shop</div>{addr_html}{maps_html}</div>'
+        )
+
+    if has_socials:
+        pills = []
+        for s_key, s_label, s_url in socials:
+            icon_svg = SOCIAL_ICONS.get(s_key, SOCIAL_ICONS["other"])
+            safe_label = html.escape(s_label)
+            safe_url = html.escape(s_url, quote=True)
+            pills.append(
+                f'<a class="social-pill" href="{safe_url}" target="_blank" '
+                f'rel="noopener noreferrer">{icon_svg}<span>{safe_label}</span></a>'
+            )
+        sections.append(
+            f'<div><div class="footer-block-title">💌 Kết nối với {html.escape(SHOP_NAME)}</div>'
+            f'<div class="social-links-wrap">{"".join(pills)}</div></div>'
+        )
+
+    grid_cls = "shop-footer-grid" if len(sections) == 2 else "shop-footer-grid single-col"
+    st.markdown(
+        f'<footer class="shop-footer-card"><div class="{grid_cls}">{"".join(sections)}</div></footer>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_detail_mini_footer(settings: dict):
+    clean_addr = (settings.get("shop_address") or "").strip()
+    clean_maps = sanitize_http_url(settings.get("shop_maps_link", ""))
+    socials = get_social_links(settings)
+    if not clean_addr and not clean_maps and not socials:
+        return
+
+    parts = []
+    if clean_addr or clean_maps:
+        addr_text = f"📍 {html.escape(clean_addr.replace(chr(10), ', '))}" if clean_addr else "📍 Địa chỉ shop"
+        map_link = (
+            f'<a class="detail-mini-map" href="{html.escape(clean_maps, quote=True)}" '
+            f'target="_blank" rel="noopener noreferrer">Xem bản đồ</a>'
+            if clean_maps
+            else ""
+        )
+        parts.append(f'<div class="detail-mini-addr">{addr_text}{map_link}</div>')
+
+    if socials:
+        pills = []
+        for s_key, s_label, s_url in socials:
+            icon_svg = SOCIAL_ICONS.get(s_key, SOCIAL_ICONS["other"])
+            safe_label = html.escape(s_label)
+            safe_url = html.escape(s_url, quote=True)
+            pills.append(
+                f'<a class="detail-social-pill" href="{safe_url}" target="_blank" '
+                f'rel="noopener noreferrer">{icon_svg}<span>{safe_label}</span></a>'
+            )
+        cls = "detail-mini-socials" if parts else "detail-mini-socials no-top"
+        parts.append(f'<div class="{cls}">{"".join(pills)}</div>')
+
+    st.markdown(f'<div class="detail-mini-footer">{"".join(parts)}</div>', unsafe_allow_html=True)
+
+
 # --- MENU ĐIỀU HƯỚNG BÊN TRÁI ---
 st.sidebar.title("🛍️ MENU")
 page = st.sidebar.radio("Chọn trang:", ["Gian hàng (Khách)", "Quản lý Shop (Admin)"])
@@ -1581,6 +1912,8 @@ if page == "Gian hàng (Khách)":
             fb_parts.append("</div>")
             st.markdown("".join(fb_parts), unsafe_allow_html=True)
 
+        render_shop_footer(settings)
+
     # --- 1B. TRANG CHI TIẾT SẢN PHẨM ---
     elif selected_product is not None:
         inject_detail_css()
@@ -1670,6 +2003,7 @@ if page == "Gian hàng (Khách)":
             f"</div>"
         )
         st.markdown(detail_html, unsafe_allow_html=True)
+        render_detail_mini_footer(settings)
 
     # --- 1C. TRANG DANH SÁCH SẢN PHẨM ---
     else:
@@ -1827,6 +2161,8 @@ if page == "Gian hàng (Khách)":
                             else:
                                 st.info("Chưa tìm thấy sản phẩm phù hợp với ảnh vừa tải.")
 
+        render_shop_footer(settings)
+
 # ==========================================
 # 2. GIAO DIỆN QUẢN TRỊ (ADMIN)
 # ==========================================
@@ -1884,7 +2220,7 @@ elif page == "Quản lý Shop (Admin)":
 
             st.divider()
             new_link = st.text_input(
-                "Dán link Messenger của bạn (VD: https://m.me/tenpage):",
+                "Dán link Messenger đặt hàng (VD: https://m.me/tenpage):",
                 value=settings.get("messenger_link", "https://m.me"),
             )
             new_cats = st.text_input(
@@ -1964,6 +2300,102 @@ elif page == "Quản lý Shop (Admin)":
                     st.session_state["logo_uploader_ver"] += 1
 
                 st.session_state["flash_msg"] = "Đã lưu cài đặt!"
+                st.rerun()
+
+    # Cài đặt địa chỉ shop & các trang mạng xã hội
+    with st.expander("📍 Địa chỉ shop & Trang mạng xã hội", expanded=True):
+        with st.form("contact_social_form"):
+            new_address = st.text_area(
+                "Địa chỉ shop (để trống nếu không hiển thị):",
+                value=settings.get("shop_address", ""),
+                placeholder="VD: Số 123 đường ..., Phường ..., Quận/Huyện ..., Tỉnh/TP ...",
+                height=85,
+            )
+            new_maps = st.text_input(
+                "Link Google Maps (tùy chọn — để khách bấm xem chỉ đường):",
+                value=settings.get("shop_maps_link", ""),
+                placeholder="https://maps.app.goo.gl/...",
+            )
+
+            st.divider()
+            st.markdown("**Các trang mạng xã hội** *(bỏ trống mục nào thì web sẽ tự ẩn nút đó)*")
+            sc_left, sc_right = st.columns(2)
+            social_inputs = {}
+            for idx, (s_key, s_label, s_placeholder) in enumerate(SOCIAL_PLATFORMS):
+                target_col = sc_left if idx % 2 == 0 else sc_right
+                with target_col:
+                    social_inputs[s_key] = st.text_input(
+                        f"{s_label}:",
+                        value=settings.get(s_key, ""),
+                        placeholder=s_placeholder,
+                    )
+
+            new_other_socials = st.text_area(
+                "Các trang mạng xã hội khác (tùy chọn — mỗi dòng nhập: Tên | Link):",
+                value=settings.get("other_socials", ""),
+                placeholder="VD:\nYouTube | https://youtube.com/@motxiu2hand\nLemon8 | https://lemon8-app.com/@motxiu2hand",
+                height=85,
+            )
+
+            if st.form_submit_button("💾 Lưu địa chỉ & mạng xã hội", type="primary"):
+                errors = []
+                cleaned_maps = ""
+                if new_maps.strip():
+                    cleaned_maps = sanitize_http_url(new_maps)
+                    if not cleaned_maps:
+                        errors.append("Link Google Maps chưa hợp lệ.")
+
+                cleaned_socials = {}
+                for s_key, s_label, _s_ph in SOCIAL_PLATFORMS:
+                    raw_s = social_inputs[s_key]
+                    if raw_s.strip():
+                        cleaned_s = (
+                            sanitize_zalo_url(raw_s)
+                            if s_key == "social_zalo"
+                            else sanitize_http_url(raw_s)
+                        )
+                        if not cleaned_s:
+                            errors.append(f"Đường dẫn {s_label} chưa hợp lệ.")
+                        cleaned_socials[s_key] = cleaned_s
+                    else:
+                        cleaned_socials[s_key] = ""
+
+                valid_others, invalid_others = parse_other_socials(new_other_socials)
+                if invalid_others:
+                    errors.append(
+                        "Có dòng chưa đúng định dạng trong mục 'Các trang mạng xã hội khác': "
+                        + "; ".join(invalid_others)
+                    )
+
+                if errors:
+                    for err in errors:
+                        st.error(err)
+                    st.stop()
+
+                cleaned_other_text = "\n".join(
+                    f"{lbl} | {url}" for _k, lbl, url in valid_others
+                )
+                with closing(get_conn()) as conn:
+                    with conn:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('shop_address', ?)",
+                            (new_address.strip(),),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('shop_maps_link', ?)",
+                            (cleaned_maps,),
+                        )
+                        for s_key, s_val in cleaned_socials.items():
+                            conn.execute(
+                                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                                (s_key, s_val),
+                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('other_socials', ?)",
+                            (cleaned_other_text,),
+                        )
+
+                st.session_state["flash_msg"] = "Đã lưu địa chỉ & các trang mạng xã hội!"
                 st.rerun()
 
     # Upload sản phẩm mới
