@@ -1,9 +1,14 @@
 import base64
+import hashlib
 import hmac
 import html
+import io
+import json
 import os
 import sqlite3
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -88,21 +93,21 @@ def init_db():
                 "INSERT OR IGNORE INTO settings (key, value) VALUES ('messenger_link', 'https://m.me')"
             )
             conn.execute(
-                "INSERT OR IGNORE INTO settings (key, value) VALUES ('chatbot_enabled', '0')"
-            )
-            conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES ('categories', ?)",
                 (DEFAULT_CATEGORIES,),
             )
             conn.execute(
-                "INSERT OR IGNORE INTO settings (key, value) VALUES ('logo_url', '')"
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('logo_path', '')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_model_url', '')"
             )
 
             # Tự động bỏ mục "Phụ kiện" khỏi database cũ đúng một lần (thay bằng tab Feedback)
-            migrated = conn.execute(
+            migrated_fb = conn.execute(
                 "SELECT value FROM settings WHERE key = 'migrated_feedback_v1'"
             ).fetchone()
-            if not migrated:
+            if not migrated_fb:
                 cur_row = conn.execute(
                     "SELECT value FROM settings WHERE key = 'categories'"
                 ).fetchone()
@@ -124,6 +129,27 @@ def init_db():
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_feedback_v1', '1')"
                 )
 
+            # Chuyển cài đặt bật/tắt AI từ bản chatbot cũ sang AI gợi ý ảnh
+            migrated_ai = conn.execute(
+                "SELECT value FROM settings WHERE key = 'migrated_ai_v1'"
+            ).fetchone()
+            if not migrated_ai:
+                old_bot = conn.execute(
+                    "SELECT value FROM settings WHERE key = 'chatbot_enabled'"
+                ).fetchone()
+                initial_ai = old_bot[0] if (old_bot and old_bot[0] in ("0", "1")) else "0"
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_enabled', ?)",
+                    (initial_ai,),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_ai_v1', '1')"
+                )
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_enabled', '0')"
+                )
+
 
 def get_settings() -> dict:
     with closing(get_conn()) as conn:
@@ -131,16 +157,20 @@ def get_settings() -> dict:
     return dict(rows)
 
 
+_page_icon = "🛍️"
 try:
     init_db()
     _initial_settings = get_settings()
-    _initial_logo = sanitize_http_url(_initial_settings.get("logo_url", ""))
+    _initial_logo_path = _initial_settings.get("logo_path", "")
+    if _initial_logo_path and os.path.isfile(_initial_logo_path):
+        with Image.open(_initial_logo_path) as _im:
+            _page_icon = _im.copy()
 except Exception:
-    _initial_logo = ""
+    _page_icon = "🛍️"
 
 st.set_page_config(
     page_title="Tiệm Đồ Secondhand",
-    page_icon=_initial_logo if _initial_logo else "🛍️",
+    page_icon=_page_icon,
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -189,7 +219,7 @@ def make_query_url(**params) -> str:
     return "?" + urllib.parse.urlencode(clean)
 
 
-def save_uploaded_image(uploaded_file, prefix: str = "") -> str:
+def save_uploaded_image(uploaded_file, prefix: str = "", max_size: int = 960) -> str:
     """Tự xoay ảnh điện thoại, thu gọn dung lượng và lưu tên duy nhất."""
     uploaded_file.seek(0)
     img = Image.open(uploaded_file)
@@ -201,7 +231,7 @@ def save_uploaded_image(uploaded_file, prefix: str = "") -> str:
         img = bg
     else:
         img = img.convert("RGB")
-    img.thumbnail((960, 960))
+    img.thumbnail((max_size, max_size))
     filename = f"{prefix}{uuid.uuid4().hex}.jpg"
     file_path = os.path.join(UPLOAD_DIR, filename)
     img.save(file_path, format="JPEG", quality=82, optimize=True)
@@ -245,44 +275,211 @@ def image_to_data_uri(image_path: Optional[str]) -> Optional[str]:
     return _encode_image_b64(image_path, mtime)
 
 
-def build_logo_html(logo_url: str, css_class: str = "shop-logo-img") -> str:
-    clean_url = sanitize_http_url(logo_url)
-    if clean_url:
-        safe_url = html.escape(clean_url, quote=True)
-        return (
-            f'<img class="{css_class}" src="{safe_url}" '
-            f'alt="Logo shop" referrerpolicy="no-referrer" />'
-        )
+def build_logo_html(logo_path: str, css_class: str = "shop-logo-img") -> str:
+    data_uri = image_to_data_uri(logo_path)
+    if data_uri:
+        return f'<img class="{css_class}" src="{data_uri}" alt="Logo shop" />'
     fallback_cls = "detail-logo-fallback" if "detail" in css_class else "shop-logo-fallback"
     return f'<div class="{fallback_cls}">🛍️</div>'
+
+
+def get_image_color_hint(img: Image.Image) -> tuple:
+    """Ước lượng tông màu trung bình của ảnh tải lên bằng Pillow."""
+    small = img.convert("RGB").resize((48, 48))
+    pixels = list(small.getdata())
+    n = len(pixels) or 1
+    avg_r = sum(p[0] for p in pixels) / n
+    avg_g = sum(p[1] for p in pixels) / n
+    avg_b = sum(p[2] for p in pixels) / n
+    hex_color = f"#{int(avg_r):02x}{int(avg_g):02x}{int(avg_b):02x}"
+
+    mx = max(avg_r, avg_g, avg_b)
+    mn = min(avg_r, avg_g, avg_b)
+    diff = mx - mn
+    if mx >= 215 and diff < 28:
+        label = "Trắng / Kem sáng"
+    elif mx <= 65 and diff < 28:
+        label = "Đen / Xám đậm"
+    elif diff < 24:
+        label = "Xám trung tính"
+    elif avg_r >= avg_g and avg_r >= avg_b:
+        if avg_b > avg_g + 12:
+            label = "Hồng / Tím pastel"
+        elif avg_g > 130:
+            label = "Vàng / Be / Cam nhạt"
+        else:
+            label = "Đỏ / Hồng ấm"
+    elif avg_g >= avg_r and avg_g >= avg_b:
+        label = "Xanh lá"
+    else:
+        label = "Xanh dương / Tím lạnh"
+    return label, hex_color
+
+
+def run_cv_model_inference(
+    image_bytes: bytes,
+    image_obj: Image.Image,
+    model_url: str,
+    products: list,
+    categories: list,
+) -> dict:
+    """Hàm chờ kết nối model thị giác máy tính (Computer Vision).
+
+    Khi gắn API model trong tương lai:
+    - Hệ thống gửi HTTP POST JSON: {"image_base64": "...", "categories": [...], "products": [...]}
+    - API nên trả JSON có thể gồm một hoặc nhiều trường sau:
+        {
+            "predicted_category": "Áo khoác",
+            "recommended_ids": [3, 7, 12],
+            "labels": ["áo khoác", "jean", "vintage"],
+            "message": "Gợi ý các mẫu phù hợp..."
+        }
+    """
+    color_label, color_hex = get_image_color_hint(image_obj)
+    in_stock = [p for p in products if int(p[3] or 0) > 0]
+    clean_url = sanitize_http_url(model_url)
+
+    # --- CHẾ ĐỘ CHỜ MODEL (KHI CHƯA NHẬP LINK TRONG ADMIN) ---
+    if not clean_url:
+        return {
+            "mode": "demo",
+            "color_label": color_label,
+            "color_hex": color_hex,
+            "predicted_category": "",
+            "labels": [],
+            "recommended_ids": [p[0] for p in in_stock[:4]],
+            "message": (
+                "Hệ thống hiện chưa gắn link model thị giác máy tính trong trang Admin, "
+                "nên đang hiển thị tông màu ảnh và một vài mẫu còn hàng để bạn xem trước giao diện gợi ý."
+            ),
+            "error": "",
+        }
+
+    # --- GỌI MODEL THỊ GIÁC MÁY TÍNH TỪ LINK ĐÃ CẤU HÌNH ---
+    # [BẠN CÓ THỂ TÙY CHỈNH PAYLOAD / HEADER / AUTHORIZATION TẠI ĐÂY NẾU DÙNG HUGGING FACE, ROBOFLOW, FASTAPI...]
+    payload = {
+        "image_base64": base64.b64encode(image_bytes).decode("utf-8"),
+        "categories": categories,
+        "products": [
+            {"id": p[0], "name": p[1], "category": p[5], "quantity": int(p[3] or 0)}
+            for p in in_stock
+        ],
+    }
+    req = urllib.request.Request(
+        clean_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "SecondhandShop-CV-Client/1.0",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_body = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw_body)
+        if not isinstance(data, dict):
+            raise ValueError("Phản hồi model không phải JSON object.")
+
+        valid_ids = {p[0] for p in products}
+        raw_ids = data.get("recommended_ids") or []
+        rec_ids = []
+        if isinstance(raw_ids, list):
+            for rid in raw_ids:
+                try:
+                    rid_int = int(rid)
+                except (ValueError, TypeError):
+                    continue
+                if rid_int in valid_ids and rid_int not in rec_ids:
+                    rec_ids.append(rid_int)
+
+        pred_cat = str(
+            data.get("predicted_category") or data.get("category") or data.get("label") or ""
+        ).strip()
+
+        raw_labels = data.get("labels") or data.get("tags") or []
+        labels = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
+
+        # Nếu API chỉ trả loại quần áo dự đoán mà chưa trả danh sách ID thì tự lọc sản phẩm cùng loại
+        if not rec_ids and pred_cat:
+            rec_ids = [
+                p[0]
+                for p in in_stock
+                if (p[5] or "").strip().lower() == pred_cat.lower()
+            ][:4]
+
+        msg = str(data.get("message") or data.get("suggestion") or "").strip()
+        if not msg:
+            msg = (
+                f"Model đã phân tích ảnh và gợi ý các mẫu thuộc nhóm '{pred_cat}'."
+                if pred_cat
+                else "Model đã phân tích ảnh và trả về danh sách gợi ý phù hợp."
+            )
+
+        return {
+            "mode": "remote",
+            "color_label": color_label,
+            "color_hex": color_hex,
+            "predicted_category": pred_cat,
+            "labels": labels,
+            "recommended_ids": rec_ids,
+            "message": msg,
+            "error": "",
+        }
+    except urllib.error.HTTPError as e:
+        err_text = f"Endpoint model trả mã lỗi HTTP {e.code}. Vui lòng kiểm tra lại link model hoặc định dạng API trong Admin."
+    except urllib.error.URLError:
+        err_text = "Không kết nối được tới link model AI thị giác máy tính. Vui lòng kiểm tra lại đường dẫn trong Admin."
+    except TimeoutError:
+        err_text = "Model AI phản hồi quá lâu (timeout 15s). Vui lòng thử lại sau."
+    except Exception:
+        err_text = "Không đọc được kết quả JSON từ model AI. Vui lòng kiểm tra định dạng phản hồi của API."
+
+    return {
+        "mode": "remote",
+        "color_label": color_label,
+        "color_hex": color_hex,
+        "predicted_category": "",
+        "labels": [],
+        "recommended_ids": [],
+        "message": "",
+        "error": err_text,
+    }
 
 
 def inject_gallery_css():
     st.markdown(
         """<style>
 .stApp {
-  background: linear-gradient(160deg, #1d224f 0%, #2b3370 52%, #1a2048 100%) !important;
-  color: #f4f6ff;
+  background: linear-gradient(160deg, #fff5f8 0%, #fde6ef 52%, #f9d8e6 100%) !important;
+  color: #5a3546;
 }
 [data-testid="stHeader"] {
   background: transparent !important;
 }
 [data-testid="stHeader"] button, [data-testid="stToolbar"] {
-  color: #eef2ff !important;
+  color: #7c485e !important;
 }
 [data-testid="stSidebar"] {
-  background: #161b3e !important;
-  border-right: 1px solid rgba(180, 195, 255, 0.16);
+  background: #fff1f6 !important;
+  border-right: 1px solid #f0c7d8;
 }
 [data-testid="stSidebar"] h1,
 [data-testid="stSidebar"] h2,
 [data-testid="stSidebar"] label,
-[data-testid="stSidebar"] p {
-  color: #edf0ff !important;
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span {
+  color: #5a3546 !important;
 }
 .block-container {
   padding-top: 1.4rem !important;
   max-width: 1240px !important;
+}
+.block-container p,
+.block-container label,
+.block-container small {
+  color: #5a3546;
 }
 .shop-header {
   display: flex;
@@ -291,21 +488,23 @@ def inject_gallery_css():
   margin-bottom: 14px;
 }
 .shop-logo-img {
-  width: 56px;
-  height: 56px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid rgba(240, 201, 84, 0.8);
-  background: #141935;
+  border: 2.5px solid #e79ab7;
+  background: #ffffff;
+  box-shadow: 0 3px 12px rgba(182, 102, 136, 0.22);
   flex-shrink: 0;
   display: block;
 }
 .shop-logo-fallback {
-  width: 56px;
-  height: 56px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
-  border: 2px solid rgba(240, 201, 84, 0.7);
-  background: rgba(255, 255, 255, 0.08);
+  border: 2.5px solid #e79ab7;
+  background: #ffffff;
+  box-shadow: 0 3px 12px rgba(182, 102, 136, 0.16);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -318,17 +517,18 @@ def inject_gallery_css():
   gap: 4px;
 }
 .shop-title {
-  color: #f8e396;
-  font-size: 1.3rem;
+  color: #8f3c5e;
+  font-size: 1.4rem;
   font-weight: 800;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   line-height: 1.2;
+  text-shadow: 0 2px 10px rgba(214, 122, 158, 0.22);
 }
 .shop-status {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: #4ade80;
+  color: #16a34a;
   font-size: 0.9rem;
   font-weight: 600;
   line-height: 1.2;
@@ -351,7 +551,7 @@ def inject_gallery_css():
   display: flex;
   align-items: center;
   gap: 28px;
-  border-bottom: 1px solid rgba(190, 200, 240, 0.28);
+  border-bottom: 1px solid #ecc0d2;
   margin-bottom: 20px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -365,33 +565,43 @@ def inject_gallery_css():
   padding: 10px 4px 12px;
   font-size: 1rem;
   font-weight: 500;
-  color: #b8c3e6 !important;
+  color: #8c6073 !important;
   text-decoration: none !important;
   white-space: nowrap;
   border-bottom: 3px solid transparent;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
 .hero-tab:hover {
-  color: #fff6cf !important;
+  color: #7c3050 !important;
 }
 .hero-tab.active, .hero-tab.active:visited {
-  color: #f8e396 !important;
+  color: #9c3e64 !important;
   font-weight: 700;
-  border-bottom: 3px solid #f0c954;
+  border-bottom: 3px solid #e58eb0;
 }
 .hero-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 14px;
 }
+.ai-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
 @media (max-width: 1024px) {
   .hero-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
   }
+  .ai-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
 }
 @media (max-width: 640px) {
-  .hero-grid {
+  .hero-grid, .ai-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
@@ -399,11 +609,11 @@ def inject_gallery_css():
     gap: 18px;
   }
   .shop-logo-img, .shop-logo-fallback {
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
   }
   .shop-title {
-    font-size: 1.12rem;
+    font-size: 1.18rem;
   }
   .shop-status {
     font-size: 0.84rem;
@@ -413,21 +623,23 @@ def inject_gallery_css():
   display: flex;
   flex-direction: column;
   text-decoration: none !important;
-  border: 1px solid rgba(185, 200, 255, 0.24);
-  background: #5a69a1;
+  border: 1px solid #f2cad9;
+  border-radius: 12px;
+  background: #ffffff;
   overflow: hidden;
+  box-shadow: 0 3px 12px rgba(182, 102, 136, 0.1);
   transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .hero-card:hover {
   transform: translateY(-3px);
-  border-color: #f0c954;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+  border-color: #df82a6;
+  box-shadow: 0 10px 22px rgba(182, 102, 136, 0.22);
 }
 .hero-img-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 3 / 4;
-  background: #141935;
+  background: #fdf0f5;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -440,24 +652,24 @@ def inject_gallery_css():
   display: block;
 }
 .hero-img-wrap.is-sold-out img {
-  filter: brightness(0.45) grayscale(38%);
+  filter: brightness(0.62) grayscale(35%);
 }
 .no-img {
-  color: #b8c3e6;
+  color: #9b7786;
   font-size: 0.9rem;
 }
 .sale-badge {
   position: absolute;
   top: 8px;
   right: 8px;
-  background: #ee4d2d;
+  background: #e57c9f;
   color: #ffffff;
   font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.06em;
-  padding: 3px 8px;
-  border-radius: 4px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  padding: 3px 9px;
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(160, 74, 106, 0.28);
   z-index: 2;
 }
 .sold-out-overlay {
@@ -466,18 +678,18 @@ def inject_gallery_css():
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.26);
+  background: rgba(255, 240, 245, 0.28);
   z-index: 2;
 }
 .sold-out-badge {
-  background: rgba(220, 53, 69, 0.95);
+  background: rgba(184, 92, 118, 0.94);
   color: #ffffff;
   font-weight: 700;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   letter-spacing: 0.08em;
   padding: 7px 16px;
-  border-radius: 5px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(120, 50, 78, 0.28);
 }
 .hero-name-overlay {
   position: absolute;
@@ -485,7 +697,7 @@ def inject_gallery_css():
   right: 0;
   bottom: 0;
   padding: 36px 8px 9px;
-  background: linear-gradient(to top, rgba(16, 22, 54, 0.94) 0%, rgba(16, 22, 54, 0.56) 55%, transparent 100%);
+  background: linear-gradient(to top, rgba(92, 46, 68, 0.86) 0%, rgba(92, 46, 68, 0.38) 55%, transparent 100%);
   text-align: center;
   z-index: 1;
 }
@@ -494,15 +706,15 @@ def inject_gallery_css():
   font-size: 0.96rem;
   font-weight: 600;
   line-height: 1.25;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .hero-footer {
-  background: #5b6aa3;
-  color: #edf1ff;
+  background: #fae2ec;
+  color: #6e3a51;
   text-align: center;
   padding: 8px 6px;
   min-height: 52px;
@@ -515,11 +727,11 @@ def inject_gallery_css():
   box-sizing: border-box;
 }
 .hero-footer.sold-out {
-  background: #464f78;
-  color: #ccd3f0;
+  background: #efe5ea;
+  color: #9a838e;
 }
 .hero-price-new {
-  color: #ffe27a;
+  color: #b8426b;
   font-size: 1rem;
   font-weight: 700;
   line-height: 1.18;
@@ -529,11 +741,11 @@ def inject_gallery_css():
   max-width: 100%;
 }
 .hero-price-old {
-  color: #dce3ff;
+  color: #94707f;
   font-size: 0.75rem;
   font-weight: 400;
   text-decoration: line-through;
-  opacity: 0.85;
+  opacity: 0.9;
   line-height: 1.2;
   margin-top: 2px;
   white-space: nowrap;
@@ -543,91 +755,174 @@ def inject_gallery_css():
 }
 .empty-gallery {
   text-align: center;
-  padding: 56px 20px;
-  border: 1px dashed rgba(190, 200, 240, 0.35);
-  border-radius: 10px;
-  color: #d6ddf8;
+  padding: 52px 20px;
+  border: 1.5px dashed #e5a9c0;
+  border-radius: 14px;
+  color: #7c4c60;
   font-size: 1rem;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.65);
 }
-.gallery-chat-title {
-  color: #f8e396;
+/* --- KHU VỰC AI GỢI Ý BẰNG ẢNH --- */
+.ai-header-card {
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px solid #f0c2d4;
+  border-radius: 16px;
+  padding: 16px 20px;
+  margin: 6px 0 14px;
+  box-shadow: 0 4px 16px rgba(182, 102, 136, 0.08);
+}
+.ai-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-heading {
+  color: #8f3c5e;
   font-size: 1.2rem;
-  font-weight: 700;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.ai-desc {
+  color: #7a5163;
+  font-size: 0.93rem;
+  margin-top: 6px;
+  line-height: 1.45;
+}
+.ai-pill-demo {
+  background: #fde5ef;
+  color: #8f4a66;
+  border: 1px solid #f0bdd1;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.ai-pill-live {
+  background: #e6f7ed;
+  color: #15803d;
+  border: 1px solid #a7f3c6;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.ai-result-card {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #f0c2d4;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin: 6px 0 10px;
+  color: #5a3546;
+}
+.ai-color-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #6e3a51;
+  margin-bottom: 6px;
+}
+.ai-color-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(90, 53, 70, 0.25);
+  display: inline-block;
+}
+.ai-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 8px;
 }
-[data-testid="stChatMessage"] {
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
+.ai-tag {
+  background: #fce4ee;
+  color: #8c3f5f;
+  border: 1px solid #f0c0d4;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
-[data-testid="stChatMessage"] p {
-  color: #f4f6ff !important;
-}
-/* --- GIAO DIỆN FEEDBACK --- */
+/* --- GIAO DIỆN FEEDBACK & FORM CHUNG --- */
 .fb-heading {
-  color: #f8e396;
-  font-size: 1.22rem;
+  color: #8f3c5e;
+  font-size: 1.24rem;
   font-weight: 700;
   margin: 4px 0 12px;
 }
 .fb-sub-heading {
-  color: #eef2ff;
+  color: #7c3f59;
   font-size: 1.08rem;
   font-weight: 700;
   margin: 26px 0 12px;
 }
 [data-testid="stForm"] {
-  background: rgba(19, 25, 60, 0.88) !important;
-  border: 1px solid rgba(240, 201, 84, 0.38) !important;
+  background: rgba(255, 255, 255, 0.86) !important;
+  border: 1px solid #f0c2d4 !important;
   border-radius: 14px !important;
   padding: 20px !important;
+  box-shadow: 0 4px 16px rgba(182, 102, 136, 0.08);
 }
 [data-testid="stForm"] label,
 [data-testid="stForm"] label p,
 [data-testid="stForm"] [data-testid="stWidgetLabel"] p {
-  color: #eef2ff !important;
+  color: #6b3b50 !important;
   font-weight: 600 !important;
 }
 [data-testid="stForm"] input,
 [data-testid="stForm"] textarea {
   background: #ffffff !important;
-  color: #1f2440 !important;
+  color: #522e3e !important;
+  border-color: #ecc2d3 !important;
 }
 [data-testid="stForm"] [data-baseweb="select"] > div {
   background: #ffffff !important;
-  color: #1f2440 !important;
+  color: #522e3e !important;
+  border-color: #ecc2d3 !important;
 }
 [data-testid="stForm"] [data-baseweb="select"] span,
 [data-testid="stForm"] [data-baseweb="select"] div {
-  color: #1f2440 !important;
+  color: #522e3e !important;
 }
-[data-testid="stForm"] [data-testid="stFileUploaderDropzone"] {
-  background: rgba(255, 255, 255, 0.96) !important;
-  border-radius: 10px !important;
+[data-testid="stFileUploaderDropzone"] {
+  background: #fffafc !important;
+  border: 1.5px dashed #e5a9c0 !important;
+  border-radius: 12px !important;
 }
-[data-testid="stForm"] [data-testid="stFileUploaderDropzone"] * {
-  color: #1f2440 !important;
+[data-testid="stFileUploaderDropzone"] * {
+  color: #63374b !important;
 }
-[data-testid="stForm"] [data-testid="stFileUploaderDropzone"] button {
-  background: #eef1ff !important;
-  border: 1px solid #c5cde8 !important;
-  color: #1f2440 !important;
+[data-testid="stFileUploaderDropzone"] button {
+  background: #fae2ec !important;
+  border: 1px solid #e6b4c8 !important;
+  color: #6b324c !important;
+  font-weight: 600 !important;
 }
-[data-testid="stForm"] [data-testid="stFileUploader"] small,
-[data-testid="stForm"] [data-testid="stFileUploaderFileName"],
-[data-testid="stForm"] [data-testid="stFileUploader"] [data-testid="stFileUploaderFile"] * {
-  color: #eef2ff !important;
+[data-testid="stFileUploader"] small,
+[data-testid="stFileUploaderFileName"],
+[data-testid="stFileUploader"] [data-testid="stFileUploaderFile"] * {
+  color: #63374b !important;
 }
-[data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
-  background: #f0c954 !important;
-  color: #1a2048 !important;
+[data-testid="stForm"] [data-testid="stFormSubmitButton"] button,
+.block-container [data-testid="stBaseButton-secondary"],
+.block-container [data-testid="stBaseButton-primary"] {
+  background: #f3c1d4 !important;
+  color: #522338 !important;
   font-weight: 700 !important;
-  border: none !important;
-  border-radius: 8px !important;
+  border: 1px solid #e6a4be !important;
+  border-radius: 9px !important;
   padding: 0.45rem 1.2rem !important;
 }
-[data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover {
-  background: #f9d86f !important;
+[data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover,
+.block-container [data-testid="stBaseButton-secondary"]:hover,
+.block-container [data-testid="stBaseButton-primary"]:hover {
+  background: #eaadc5 !important;
+  border-color: #d98aa9 !important;
+  color: #42192c !important;
 }
 .fb-list {
   display: grid;
@@ -640,13 +935,14 @@ def inject_gallery_css():
   }
 }
 .fb-card {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(190, 200, 240, 0.24);
-  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid #f0c7d8;
+  border-radius: 14px;
   padding: 15px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  box-shadow: 0 3px 12px rgba(182, 102, 136, 0.08);
 }
 .fb-card-top {
   display: flex;
@@ -655,23 +951,23 @@ def inject_gallery_css():
   gap: 8px;
 }
 .fb-author {
-  color: #f8e396;
+  color: #8f3c5e;
   font-weight: 700;
   font-size: 0.98rem;
 }
 .fb-time {
-  color: #b8c3e6;
+  color: #9c7a89;
   font-size: 0.8rem;
   white-space: nowrap;
 }
 .fb-stars {
-  color: #facc15;
+  color: #e3ac62;
   font-size: 0.98rem;
   letter-spacing: 0.08em;
   line-height: 1;
 }
 .fb-comment {
-  color: #f4f6ff;
+  color: #5a3546;
   font-size: 0.95rem;
   line-height: 1.5;
   word-break: break-word;
@@ -681,13 +977,16 @@ def inject_gallery_css():
   max-height: 360px;
   border-radius: 10px;
   overflow: hidden;
-  background: #141935;
+  background: #fdf0f5;
 }
 .fb-img-wrap img {
   width: 100%;
   max-height: 360px;
   object-fit: cover;
   display: block;
+}
+hr {
+  border-color: #ecc2d3 !important;
 }
 </style>""",
         unsafe_allow_html=True,
@@ -698,24 +997,25 @@ def inject_detail_css():
     st.markdown(
         """<style>
 .stApp {
-  background: #f5f5f5 !important;
-  color: #222222;
+  background: linear-gradient(160deg, #fff5f8 0%, #fde6ef 100%) !important;
+  color: #5a3546;
 }
 [data-testid="stHeader"] {
   background: transparent !important;
 }
 [data-testid="stHeader"] button, [data-testid="stToolbar"] {
-  color: #222222 !important;
+  color: #7c485e !important;
 }
 [data-testid="stSidebar"] {
-  background: #ffffff !important;
-  border-right: 1px solid #e6e6e6;
+  background: #fff1f6 !important;
+  border-right: 1px solid #f0c7d8;
 }
 [data-testid="stSidebar"] h1,
 [data-testid="stSidebar"] h2,
 [data-testid="stSidebar"] label,
-[data-testid="stSidebar"] p {
-  color: #222222 !important;
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span {
+  color: #5a3546 !important;
 }
 .block-container {
   padding-top: 1rem !important;
@@ -729,20 +1029,21 @@ def inject_detail_css():
   gap: 10px;
 }
 .detail-logo-img {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   object-fit: cover;
-  border: 1.5px solid #ee4d2d;
+  border: 2px solid #e79ab7;
+  background: #ffffff;
   flex-shrink: 0;
   display: block;
 }
 .detail-logo-fallback {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
-  background: #fff0ec;
-  border: 1.5px solid #ee4d2d;
+  background: #ffffff;
+  border: 2px solid #e79ab7;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -750,24 +1051,26 @@ def inject_detail_css():
   flex-shrink: 0;
 }
 .detail-brand-name {
-  font-size: 0.96rem;
-  font-weight: 700;
-  color: #222222;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #8f3c5e;
+  letter-spacing: 0.02em;
 }
 .detail-card {
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
   background: #ffffff;
-  border-radius: 14px;
+  border: 1px solid #f2cad9;
+  border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 6px 24px rgba(182, 102, 136, 0.16);
 }
 .detail-img-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  background: #efefef;
+  background: #fdf0f5;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -780,7 +1083,7 @@ def inject_detail_css():
   display: block;
 }
 .detail-img-wrap.is-sold-out img {
-  filter: brightness(0.45) grayscale(38%);
+  filter: brightness(0.62) grayscale(35%);
 }
 .detail-back, .detail-back:visited {
   position: absolute;
@@ -789,7 +1092,7 @@ def inject_detail_css():
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(94, 48, 70, 0.56);
   color: #ffffff !important;
   text-decoration: none !important;
   display: flex;
@@ -801,20 +1104,20 @@ def inject_detail_css():
   backdrop-filter: blur(4px);
 }
 .detail-back:hover {
-  background: rgba(0, 0, 0, 0.68);
+  background: rgba(94, 48, 70, 0.78);
 }
 .sale-badge-detail {
   position: absolute;
   top: 14px;
   right: 14px;
-  background: #ee4d2d;
+  background: #e57c9f;
   color: #ffffff;
   font-size: 0.78rem;
   font-weight: 800;
   letter-spacing: 0.06em;
-  padding: 5px 10px;
-  border-radius: 5px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  padding: 5px 11px;
+  border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(160, 74, 106, 0.3);
   z-index: 4;
 }
 .sold-out-overlay {
@@ -823,22 +1126,22 @@ def inject_detail_css():
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.25);
+  background: rgba(255, 240, 245, 0.28);
   z-index: 3;
 }
 .sold-out-badge {
-  background: rgba(220, 53, 69, 0.95);
+  background: rgba(184, 92, 118, 0.94);
   color: #ffffff;
   font-weight: 700;
-  font-size: 1.1rem;
+  font-size: 1.08rem;
   letter-spacing: 0.08em;
   padding: 9px 24px;
-  border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(120, 50, 78, 0.28);
 }
 .detail-body {
   padding: 18px 18px 20px;
-  color: #222222;
+  color: #542d3e;
 }
 .detail-price-row {
   display: flex;
@@ -852,13 +1155,13 @@ def inject_detail_css():
   align-items: flex-start;
 }
 .detail-price {
-  color: #ee4d2d;
+  color: #c24b75;
   font-size: 1.75rem;
   font-weight: 700;
   line-height: 1.15;
 }
 .detail-price-old {
-  color: #888888;
+  color: #9b7a88;
   font-size: 0.96rem;
   font-weight: 400;
   text-decoration: line-through;
@@ -866,21 +1169,21 @@ def inject_detail_css():
   line-height: 1.2;
 }
 .detail-qty {
-  color: #555555;
+  color: #704b5c;
   font-size: 0.96rem;
   font-weight: 500;
   white-space: nowrap;
   padding-top: 6px;
 }
 .detail-qty.sold-out {
-  color: #dc3545;
+  color: #b84a68;
   font-weight: 600;
 }
 .detail-name {
   margin-top: 12px;
   font-size: 1.15rem;
   font-weight: 600;
-  color: #1f1f1f;
+  color: #542d3e;
   line-height: 1.4;
 }
 .detail-status {
@@ -908,16 +1211,17 @@ def inject_detail_css():
   margin-top: 18px;
   padding: 13px 16px;
   border-radius: 10px;
-  background: #ee4d2d;
-  color: #ffffff !important;
+  background: #f2b7ce;
+  color: #4f2236 !important;
   font-size: 1rem;
   font-weight: 700;
   text-decoration: none !important;
   box-sizing: border-box;
+  border: 1px solid #e49cb8;
   transition: background 0.15s ease;
 }
 .messenger-btn:hover {
-  background: #d94122;
+  background: #e9a2be;
 }
 .soldout-btn {
   width: 100%;
@@ -925,8 +1229,8 @@ def inject_detail_css():
   margin-top: 18px;
   padding: 13px 16px;
   border-radius: 10px;
-  background: #dcdcdc;
-  color: #666666;
+  background: #efe5ea;
+  color: #8c7680;
   font-size: 1rem;
   font-weight: 600;
   box-sizing: border-box;
@@ -937,16 +1241,16 @@ def inject_detail_css():
   text-align: center;
 }
 .back-text-link, .back-text-link:visited {
-  color: #444444 !important;
+  color: #7c4c60 !important;
   text-decoration: none !important;
   font-size: 0.95rem;
   font-weight: 500;
 }
 .back-text-link:hover {
-  color: #ee4d2d !important;
+  color: #b8426b !important;
 }
 .no-img-detail {
-  color: #777777;
+  color: #9b7786;
   font-size: 0.95rem;
 }
 </style>""",
@@ -954,8 +1258,170 @@ def inject_detail_css():
     )
 
 
-def render_shop_header_and_tabs(logo_url: str, all_tabs: list, selected_cat: str):
-    logo_html = build_logo_html(logo_url, "shop-logo-img")
+def inject_admin_css():
+    st.markdown(
+        """<style>
+.stApp {
+  background: linear-gradient(160deg, #fff5f8 0%, #fde6ef 100%) !important;
+  color: #5a3546;
+}
+[data-testid="stHeader"] {
+  background: transparent !important;
+}
+[data-testid="stHeader"] button, [data-testid="stToolbar"] {
+  color: #7c485e !important;
+}
+[data-testid="stSidebar"] {
+  background: #fff1f6 !important;
+  border-right: 1px solid #f0c7d8;
+}
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span {
+  color: #5a3546 !important;
+}
+.block-container h1,
+.block-container h2,
+.block-container h3 {
+  color: #8f3c5e !important;
+}
+.block-container p,
+.block-container label,
+.block-container small {
+  color: #5a3546;
+}
+[data-testid="stExpander"] {
+  background: rgba(255, 255, 255, 0.78) !important;
+  border: 1px solid #f0c2d4 !important;
+  border-radius: 14px !important;
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: #f0c2d4 !important;
+  border-radius: 12px !important;
+}
+[data-testid="stForm"] {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 1px solid #f2cad9 !important;
+  border-radius: 12px !important;
+  padding: 16px !important;
+}
+[data-testid="stForm"] input,
+[data-testid="stForm"] textarea,
+.block-container input,
+.block-container textarea {
+  background: #ffffff !important;
+  color: #522e3e !important;
+  border-color: #ecc2d3 !important;
+}
+[data-testid="stForm"] [data-baseweb="select"] > div {
+  background: #ffffff !important;
+  color: #522e3e !important;
+  border-color: #ecc2d3 !important;
+}
+[data-testid="stForm"] [data-baseweb="select"] span,
+[data-testid="stForm"] [data-baseweb="select"] div {
+  color: #522e3e !important;
+}
+[data-testid="stFileUploaderDropzone"] {
+  background: #fffafc !important;
+  border: 1.5px dashed #e5a9c0 !important;
+  border-radius: 10px !important;
+}
+[data-testid="stFileUploaderDropzone"] * {
+  color: #63374b !important;
+}
+[data-testid="stFileUploaderDropzone"] button {
+  background: #fae2ec !important;
+  border: 1px solid #e6b4c8 !important;
+  color: #6b324c !important;
+}
+[data-testid="stFileUploader"] small,
+[data-testid="stFileUploaderFileName"],
+[data-testid="stFileUploader"] [data-testid="stFileUploaderFile"] * {
+  color: #63374b !important;
+}
+[data-testid="stFormSubmitButton"] button,
+.block-container [data-testid="stBaseButton-primary"],
+.block-container [data-testid="stBaseButton-secondary"] {
+  background: #f3c1d4 !important;
+  color: #522338 !important;
+  border: 1px solid #e6a4be !important;
+  font-weight: 700 !important;
+  border-radius: 9px !important;
+}
+[data-testid="stFormSubmitButton"] button:hover,
+.block-container [data-testid="stBaseButton-primary"]:hover,
+.block-container [data-testid="stBaseButton-secondary"]:hover {
+  background: #eaadc5 !important;
+  border-color: #d98aa9 !important;
+  color: #42192c !important;
+}
+</style>""",
+        unsafe_allow_html=True,
+    )
+
+
+def build_product_card_html(item: tuple, selected_cat: str = "Tất cả") -> str:
+    p_id, name, price, qty, img_path, category, sale_price = item
+    qty_int = int(qty or 0)
+    is_sold_out = qty_int <= 0
+    clean_price = (price or "Liên hệ").strip()
+    clean_sale = (sale_price or "").strip()
+    has_sale = bool(clean_sale)
+
+    safe_name = html.escape(name or "Sản phẩm")
+    safe_price = html.escape(clean_price)
+    safe_sale = html.escape(clean_sale)
+    detail_url = (
+        make_query_url(cat=selected_cat, item=p_id)
+        if selected_cat != "Tất cả"
+        else make_query_url(item=p_id)
+    )
+    safe_detail_url = html.escape(detail_url, quote=True)
+
+    data_uri = image_to_data_uri(img_path)
+    img_html = (
+        f'<img src="{data_uri}" alt="{safe_name}" />'
+        if data_uri
+        else '<span class="no-img">Không có ảnh</span>'
+    )
+    sold_cls = " is-sold-out" if is_sold_out else ""
+    sale_badge_html = (
+        '<div class="sale-badge">SALE</div>' if (has_sale and not is_sold_out) else ""
+    )
+    overlay_html = (
+        '<div class="sold-out-overlay"><span class="sold-out-badge">HẾT HÀNG</span></div>'
+        if is_sold_out
+        else ""
+    )
+    if is_sold_out:
+        footer_html = '<div class="hero-footer sold-out">Hết hàng</div>'
+    elif has_sale:
+        footer_html = (
+            f'<div class="hero-footer">'
+            f'<div class="hero-price-new">{safe_sale}</div>'
+            f'<div class="hero-price-old">{safe_price}</div>'
+            f"</div>"
+        )
+    else:
+        footer_html = f'<div class="hero-footer">{safe_price}</div>'
+
+    return (
+        f'<a class="hero-card" href="{safe_detail_url}" target="_self">'
+        f'<div class="hero-img-wrap{sold_cls}">'
+        f"{sale_badge_html}{img_html}{overlay_html}"
+        f'<div class="hero-name-overlay"><div class="hero-name">{safe_name}</div></div>'
+        f"</div>"
+        f"{footer_html}"
+        f"</a>"
+    )
+
+
+def render_shop_header_and_tabs(logo_path: str, all_tabs: list, selected_cat: str):
+    logo_html = build_logo_html(logo_path, "shop-logo-img")
     safe_status = html.escape(SHOP_STATUS_TEXT)
     header_html = (
         f'<div class="shop-header">'
@@ -984,7 +1450,9 @@ st.sidebar.title("🛍️ MENU")
 page = st.sidebar.radio("Chọn trang:", ["Gian hàng (Khách)", "Quản lý Shop (Admin)"])
 settings = get_settings()
 categories = get_categories(settings)
-logo_url = sanitize_http_url(settings.get("logo_url", ""))
+logo_path = settings.get("logo_path", "")
+ai_enabled = settings.get("ai_enabled", "0") == "1"
+ai_model_url = sanitize_http_url(settings.get("ai_model_url", ""))
 
 # ==========================================
 # 1. GIAO DIỆN KHÁCH HÀNG
@@ -1013,7 +1481,7 @@ if page == "Gian hàng (Khách)":
     # --- 1A. TRANG FEEDBACK KHÁCH HÀNG ---
     if selected_cat == FEEDBACK_TAB:
         inject_gallery_css()
-        render_shop_header_and_tabs(logo_url, all_tabs, selected_cat)
+        render_shop_header_and_tabs(logo_path, all_tabs, selected_cat)
 
         st.markdown(
             '<div class="fb-heading">💬 Đánh giá & Feedback từ khách hàng</div>',
@@ -1127,7 +1595,7 @@ if page == "Gian hàng (Khách)":
         back_url = make_query_url(cat=selected_cat) if selected_cat != "Tất cả" else "?"
         safe_back_url = html.escape(back_url, quote=True)
 
-        detail_logo_html = build_logo_html(logo_url, "detail-logo-img")
+        detail_logo_html = build_logo_html(logo_path, "detail-logo-img")
         data_uri = image_to_data_uri(img_path)
         img_html = (
             f'<img src="{data_uri}" alt="{safe_name}" />'
@@ -1202,18 +1670,17 @@ if page == "Gian hàng (Khách)":
     # --- 1C. TRANG DANH SÁCH SẢN PHẨM ---
     else:
         inject_gallery_css()
-        render_shop_header_and_tabs(logo_url, all_tabs, selected_cat)
+        render_shop_header_and_tabs(logo_path, all_tabs, selected_cat)
 
         with closing(get_conn()) as conn:
-            if selected_cat == "Tất cả":
-                products = conn.execute(
-                    "SELECT id, name, price, quantity, image_path, category, sale_price FROM products ORDER BY id DESC"
-                ).fetchall()
-            else:
-                products = conn.execute(
-                    "SELECT id, name, price, quantity, image_path, category, sale_price FROM products WHERE category = ? ORDER BY id DESC",
-                    (selected_cat,),
-                ).fetchall()
+            all_products = conn.execute(
+                "SELECT id, name, price, quantity, image_path, category, sale_price FROM products ORDER BY id DESC"
+            ).fetchall()
+
+        if selected_cat == "Tất cả":
+            products = all_products
+        else:
+            products = [p for p in all_products if p[5] == selected_cat]
 
         if not products:
             empty_msg = (
@@ -1227,94 +1694,141 @@ if page == "Gian hàng (Khách)":
         else:
             grid_parts = ['<div class="hero-grid">']
             for item in products:
-                p_id, name, price, qty, img_path, category, sale_price = item
-                qty_int = int(qty or 0)
-                is_sold_out = qty_int <= 0
-                clean_price = (price or "Liên hệ").strip()
-                clean_sale = (sale_price or "").strip()
-                has_sale = bool(clean_sale)
-
-                safe_name = html.escape(name or "Sản phẩm")
-                safe_price = html.escape(clean_price)
-                safe_sale = html.escape(clean_sale)
-                detail_url = (
-                    make_query_url(cat=selected_cat, item=p_id)
-                    if selected_cat != "Tất cả"
-                    else make_query_url(item=p_id)
-                )
-                safe_detail_url = html.escape(detail_url, quote=True)
-
-                data_uri = image_to_data_uri(img_path)
-                img_html = (
-                    f'<img src="{data_uri}" alt="{safe_name}" />'
-                    if data_uri
-                    else '<span class="no-img">Không có ảnh</span>'
-                )
-                sold_cls = " is-sold-out" if is_sold_out else ""
-                sale_badge_html = (
-                    '<div class="sale-badge">SALE</div>'
-                    if (has_sale and not is_sold_out)
-                    else ""
-                )
-                overlay_html = (
-                    '<div class="sold-out-overlay"><span class="sold-out-badge">HẾT HÀNG</span></div>'
-                    if is_sold_out
-                    else ""
-                )
-                if is_sold_out:
-                    footer_html = '<div class="hero-footer sold-out">Hết hàng</div>'
-                elif has_sale:
-                    footer_html = (
-                        f'<div class="hero-footer">'
-                        f'<div class="hero-price-new">{safe_sale}</div>'
-                        f'<div class="hero-price-old">{safe_price}</div>'
-                        f"</div>"
-                    )
-                else:
-                    footer_html = f'<div class="hero-footer">{safe_price}</div>'
-
-                grid_parts.append(
-                    f'<a class="hero-card" href="{safe_detail_url}" target="_self">'
-                    f'<div class="hero-img-wrap{sold_cls}">'
-                    f"{sale_badge_html}{img_html}{overlay_html}"
-                    f'<div class="hero-name-overlay"><div class="hero-name">{safe_name}</div></div>'
-                    f"</div>"
-                    f"{footer_html}"
-                    f"</a>"
-                )
+                grid_parts.append(build_product_card_html(item, selected_cat))
             grid_parts.append("</div>")
             st.markdown("".join(grid_parts), unsafe_allow_html=True)
 
-        # --- KHUNG CHATBOT (CHỜ LOAD MODEL SAU NÀY) ---
-        if settings.get("chatbot_enabled") == "1":
+        # --- KHU VỰC AI GỢI Ý DỰA TRÊN ẢNH ĐỒ (THỊ GIÁC MÁY TÍNH) ---
+        if ai_enabled:
             st.divider()
+            status_pill = (
+                '<span class="ai-pill-live">● Đã kết nối model AI</span>'
+                if ai_model_url
+                else '<span class="ai-pill-demo">Chế độ chờ gắn model</span>'
+            )
             st.markdown(
-                '<div class="gallery-chat-title">🤖 Trợ lý AI tư vấn</div>',
+                f'<div class="ai-header-card">'
+                f'<div class="ai-title-row">'
+                f'<div class="ai-heading">✨ AI Gợi ý đồ từ hình ảnh</div>'
+                f"{status_pill}"
+                f"</div>"
+                f'<div class="ai-desc">Tải ảnh món đồ bạn thích hoặc đang có sẵn, AI thị giác máy tính sẽ phân tích và gợi ý những mẫu phù hợp tại shop.</div>'
+                f"</div>",
                 unsafe_allow_html=True,
             )
-            if "messages" not in st.session_state:
-                st.session_state.messages = []
 
-            for m in st.session_state.messages:
-                with st.chat_message(m["role"]):
-                    st.markdown(m["content"])
+            ai_file = st.file_uploader(
+                "Tải ảnh món đồ lên để AI gợi ý:",
+                type=["jpg", "jpeg", "png", "webp"],
+                key="ai_query_uploader",
+            )
 
-            if prompt := st.chat_input("Hỏi shop về kích thước, chất vải..."):
-                st.session_state.messages.append({"role": "user", "content": prompt})
-                with st.chat_message("user"):
-                    st.markdown(prompt)
+            if ai_file is None:
+                st.session_state.pop("ai_last_state", None)
+            else:
+                img_bytes = ai_file.getvalue()
+                img_digest = hashlib.sha256(img_bytes).hexdigest()
+                try:
+                    preview_img = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes))).convert("RGB")
+                except Exception:
+                    st.error("File ảnh không hợp lệ. Vui lòng chọn ảnh JPG, PNG hoặc WEBP.")
+                else:
+                    ac1, ac2 = st.columns([1, 2])
+                    with ac1:
+                        st.image(preview_img, caption="Ảnh bạn đã tải lên", use_container_width=True)
+                    with ac2:
+                        st.caption(
+                            f"Kích thước ảnh: {preview_img.width} × {preview_img.height} px"
+                        )
+                        if st.button("🔍 Phân tích ảnh & gợi ý đồ", key="run_ai_cv_btn"):
+                            with st.spinner("Đang phân tích hình ảnh..."):
+                                res = run_cv_model_inference(
+                                    image_bytes=img_bytes,
+                                    image_obj=preview_img,
+                                    model_url=ai_model_url,
+                                    products=all_products,
+                                    categories=categories,
+                                )
+                            st.session_state["ai_last_state"] = {
+                                "digest": img_digest,
+                                "result": res,
+                            }
 
-                # [SAU NÀY BẠN LOAD MODEL CHATBOT CỦA BẠN VÀO ĐÂY]
-                reply = f"Bot thử nghiệm đã nhận: '{prompt}'. (Gắn model của bạn vào biến reply)"
+                        saved_state = st.session_state.get("ai_last_state")
+                        if saved_state and saved_state.get("digest") == img_digest:
+                            res = saved_state["result"]
+                            if res.get("error"):
+                                st.error(res["error"])
+                            else:
+                                color_label = html.escape(res.get("color_label", ""))
+                                color_hex = html.escape(res.get("color_hex", "#f3c1d4"))
+                                safe_msg = html.escape(res.get("message", ""))
+                                pred_cat = html.escape(res.get("predicted_category", ""))
+                                tags = res.get("labels") or []
+                                cat_line = (
+                                    f'<div style="font-size:0.9rem;font-weight:700;color:#8f3c5e;margin-bottom:4px;">Nhóm đồ dự đoán: {pred_cat}</div>'
+                                    if pred_cat
+                                    else ""
+                                )
+                                tags_html = (
+                                    '<div class="ai-tag-list">'
+                                    + "".join(
+                                        f'<span class="ai-tag">#{html.escape(t)}</span>'
+                                        for t in tags
+                                    )
+                                    + "</div>"
+                                    if tags
+                                    else ""
+                                )
+                                st.markdown(
+                                    f'<div class="ai-result-card">'
+                                    f'<div class="ai-color-row">'
+                                    f'<span class="ai-color-swatch" style="background:{color_hex};"></span>'
+                                    f'<span>Tông màu ước lượng: {color_label}</span>'
+                                    f"</div>"
+                                    f"{cat_line}"
+                                    f'<div style="font-size:0.92rem;line-height:1.45;">{safe_msg}</div>'
+                                    f"{tags_html}"
+                                    f"</div>",
+                                    unsafe_allow_html=True,
+                                )
 
-                st.session_state.messages.append({"role": "assistant", "content": reply})
-                with st.chat_message("assistant"):
-                    st.markdown(reply)
+                    saved_state = st.session_state.get("ai_last_state")
+                    if saved_state and saved_state.get("digest") == img_digest:
+                        res = saved_state["result"]
+                        if not res.get("error"):
+                            rec_ids = set(res.get("recommended_ids") or [])
+                            product_by_id = {p[0]: p for p in all_products}
+                            rec_items = [
+                                product_by_id[rid]
+                                for rid in (res.get("recommended_ids") or [])
+                                if rid in product_by_id
+                            ]
+                            if rec_items:
+                                heading_text = (
+                                    "Mẫu còn hàng gợi ý (xem trước giao diện)"
+                                    if res.get("mode") == "demo"
+                                    else "Sản phẩm AI gợi ý cho bạn"
+                                )
+                                st.markdown(
+                                    f'<div class="fb-sub-heading" style="margin-top:16px;">{heading_text}</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                ai_grid = ['<div class="ai-grid">']
+                                for item in rec_items:
+                                    ai_grid.append(build_product_card_html(item, selected_cat))
+                                ai_grid.append("</div>")
+                                st.markdown("".join(ai_grid), unsafe_allow_html=True)
+                            elif not all_products:
+                                st.info("Shop chưa có sản phẩm nào để gợi ý.")
+                            else:
+                                st.info("Chưa tìm thấy sản phẩm phù hợp với ảnh vừa tải.")
 
 # ==========================================
 # 2. GIAO DIỆN QUẢN TRỊ (ADMIN)
 # ==========================================
 elif page == "Quản lý Shop (Admin)":
+    inject_admin_css()
     st.title("⚙️ QUẢN LÝ CỬA HÀNG")
 
     pwd = st.text_input("Nhập mật khẩu Admin để mở khóa:", type="password")
@@ -1328,28 +1842,44 @@ elif page == "Quản lý Shop (Admin)":
     if flash := st.session_state.pop("flash_msg", None):
         st.success(flash)
 
-    # Cài đặt Logo web, Link Messenger, Loại quần áo & Chatbot
-    with st.expander("🖼️ Logo web, Link Messenger, Loại quần áo & Chatbot", expanded=True):
+    # Cài đặt Logo web (upload ảnh), Link Messenger, Loại quần áo & AI Thị giác máy tính
+    with st.expander("🖼️ Logo web, Link Messenger, Loại quần áo & AI Gợi ý ảnh", expanded=True):
+        if "logo_uploader_ver" not in st.session_state:
+            st.session_state["logo_uploader_ver"] = 0
+
         with st.form("settings_form"):
-            new_logo = st.text_input(
-                "Dán link ảnh Logo web (link ảnh công khai trực tiếp trên Facebook):",
-                value=settings.get("logo_url", ""),
-                placeholder="https://scontent...fbcdn.net/...",
-            )
-            st.caption(
-                "Mẹo lấy link Facebook: mở ảnh công khai -> chuột phải / nhấn giữ ảnh -> chọn 'Sao chép địa chỉ hình ảnh'."
-            )
-            if logo_url:
-                safe_preview = html.escape(logo_url, quote=True)
+            st.markdown("**Logo cửa hàng**")
+            preview_uri = image_to_data_uri(logo_path)
+            if preview_uri:
                 st.markdown(
-                    f'<div style="display:flex;align-items:center;gap:10px;margin:4px 0 12px;">'
-                    f'<img src="{safe_preview}" alt="Preview logo" referrerpolicy="no-referrer" '
-                    f'style="width:58px;height:58px;border-radius:50%;object-fit:cover;border:2px solid #f0c954;" />'
-                    f'<span style="font-size:0.9rem;opacity:0.8;">Xem trước logo hiện tại (nếu không hiện ảnh, hãy kiểm tra lại link trực tiếp).</span>'
+                    f'<div style="display:flex;align-items:center;gap:12px;margin:2px 0 10px;">'
+                    f'<img src="{preview_uri}" alt="Logo hiện tại" '
+                    f'style="width:62px;height:62px;border-radius:50%;object-fit:cover;border:2.5px solid #e79ab7;background:#fff;" />'
+                    f'<span style="font-size:0.9rem;color:#6e4456;">Logo hiện tại đang hiển thị trên web.</span>'
                     f"</div>",
                     unsafe_allow_html=True,
                 )
+            else:
+                st.markdown(
+                    '<div style="display:flex;align-items:center;gap:12px;margin:2px 0 10px;">'
+                    '<div style="width:62px;height:62px;border-radius:50%;border:2.5px solid #e79ab7;background:#fff;display:flex;align-items:center;justify-content:center;font-size:1.7rem;">🛍️</div>'
+                    '<span style="font-size:0.9rem;color:#6e4456;">Chưa tải ảnh logo (đang dùng icon mặc định).</span>'
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
 
+            logo_upload = st.file_uploader(
+                "Tải ảnh Logo web (bỏ trống nếu giữ logo hiện tại):",
+                type=["jpg", "jpeg", "png", "webp"],
+                key=f"logo_uploader_{st.session_state['logo_uploader_ver']}",
+            )
+            remove_logo = (
+                st.checkbox("Gỡ logo hiện tại (quay về icon mặc định)")
+                if (logo_path and os.path.isfile(logo_path))
+                else False
+            )
+
+            st.divider()
             new_link = st.text_input(
                 "Dán link Messenger của bạn (VD: https://m.me/tenpage):",
                 value=settings.get("messenger_link", "https://m.me"),
@@ -1358,19 +1888,55 @@ elif page == "Quản lý Shop (Admin)":
                 "Các loại quần áo (ngăn cách bằng dấu phẩy; tab Feedback luôn tự hiển thị ở cuối):",
                 value=settings.get("categories", DEFAULT_CATEGORIES),
             )
-            enable_bot = st.checkbox(
-                "Bật khung Chatbot AI trên trang khách hàng",
-                value=(settings.get("chatbot_enabled") == "1"),
+
+            st.divider()
+            st.markdown("**AI Gợi ý đồ từ hình ảnh (Thị giác máy tính)**")
+            enable_ai = st.checkbox(
+                "Bật khu vực tải ảnh & AI gợi ý trên trang khách hàng",
+                value=ai_enabled,
             )
+            new_ai_url = st.text_input(
+                "Link API model AI thị giác máy tính (để trống nếu chưa gắn model):",
+                value=settings.get("ai_model_url", ""),
+                placeholder="VD: https://api-model-cua-ban.com/predict",
+            )
+            st.caption(
+                "Khi gắn link, web sẽ gửi POST JSON (image_base64, categories, products) tới API model thị giác máy tính "
+                "và nhận về recommended_ids hoặc predicted_category / labels."
+            )
+
             if st.form_submit_button("Lưu cài đặt", type="primary"):
-                cleaned_logo = sanitize_http_url(new_logo)
+                cleaned_ai_url = ""
+                if new_ai_url.strip():
+                    cleaned_ai_url = sanitize_http_url(new_ai_url)
+                    if not cleaned_ai_url:
+                        st.error("Link model AI chưa hợp lệ. Vui lòng nhập URL bắt đầu bằng http:// hoặc https://.")
+                        st.stop()
+
+                old_logo_path = logo_path
+                new_logo_path = old_logo_path
+                logo_changed = False
+
+                if logo_upload is not None:
+                    try:
+                        new_logo_path = save_uploaded_image(
+                            logo_upload, prefix="logo_", max_size=512
+                        )
+                        logo_changed = True
+                    except Exception:
+                        st.error("File ảnh logo không hợp lệ. Vui lòng chọn JPG, PNG hoặc WEBP.")
+                        st.stop()
+                elif remove_logo:
+                    new_logo_path = ""
+                    logo_changed = True
+
                 cleaned_link = sanitize_http_url(new_link) or "https://m.me"
                 cleaned_cats = new_cats.strip() or DEFAULT_CATEGORIES
                 with closing(get_conn()) as conn:
                     with conn:
                         conn.execute(
-                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('logo_url', ?)",
-                            (cleaned_logo,),
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('logo_path', ?)",
+                            (new_logo_path,),
                         )
                         conn.execute(
                             "INSERT OR REPLACE INTO settings (key, value) VALUES ('messenger_link', ?)",
@@ -1381,9 +1947,19 @@ elif page == "Quản lý Shop (Admin)":
                             (cleaned_cats,),
                         )
                         conn.execute(
-                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('chatbot_enabled', ?)",
-                            ("1" if enable_bot else "0",),
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('ai_enabled', ?)",
+                            ("1" if enable_ai else "0",),
                         )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES ('ai_model_url', ?)",
+                            (cleaned_ai_url,),
+                        )
+
+                if logo_changed and old_logo_path and old_logo_path != new_logo_path:
+                    safe_remove_file(old_logo_path)
+                if logo_upload is not None:
+                    st.session_state["logo_uploader_ver"] += 1
+
                 st.session_state["flash_msg"] = "Đã lưu cài đặt!"
                 st.rerun()
 
@@ -1474,8 +2050,8 @@ elif page == "Quản lý Shop (Admin)":
                     with sc2:
                         st.markdown(
                             f'<div style="line-height:1.25;">'
-                            f'<div style="color:#ee4d2d;font-weight:700;font-size:1rem;">{html.escape((sale_price or "").strip())}</div>'
-                            f'<div style="color:#777;font-size:0.8rem;text-decoration:line-through;">{html.escape((price or "").strip())}</div>'
+                            f'<div style="color:#c24b75;font-weight:700;font-size:1rem;">{html.escape((sale_price or "").strip())}</div>'
+                            f'<div style="color:#8f6d7b;font-size:0.8rem;text-decoration:line-through;">{html.escape((price or "").strip())}</div>'
                             f"</div>",
                             unsafe_allow_html=True,
                         )
@@ -1517,9 +2093,9 @@ elif page == "Quản lý Shop (Admin)":
                 if clean_sale:
                     st.markdown(
                         f'<div style="text-align:center;margin-top:4px;">'
-                        f'<span style="background:#ee4d2d;color:#fff;font-size:0.75rem;font-weight:700;padding:2px 8px;border-radius:4px;">SALE</span>'
-                        f'<div style="color:#ee4d2d;font-weight:700;font-size:0.95rem;margin-top:4px;">{html.escape(clean_sale)}</div>'
-                        f'<div style="color:#777;font-size:0.78rem;text-decoration:line-through;">{html.escape((price or "").strip())}</div>'
+                        f'<span style="background:#e57c9f;color:#fff;font-size:0.75rem;font-weight:700;padding:2px 8px;border-radius:4px;">SALE</span>'
+                        f'<div style="color:#c24b75;font-weight:700;font-size:0.95rem;margin-top:4px;">{html.escape(clean_sale)}</div>'
+                        f'<div style="color:#8f6d7b;font-size:0.78rem;text-decoration:line-through;">{html.escape((price or "").strip())}</div>'
                         f"</div>",
                         unsafe_allow_html=True,
                     )
@@ -1605,8 +2181,8 @@ elif page == "Quản lý Shop (Admin)":
                     fc1, fc2 = st.columns([4, 1])
                     with fc1:
                         st.markdown(
-                            f"**{author or 'Khách hàng'}** — {'★' * stars_n}{'☆' * (5 - stars_n)}  \n"
-                            f"<small style='opacity:0.7'>{html.escape(created_at or '')}</small>",
+                            f"**{html.escape(author or 'Khách hàng')}** — {'★' * stars_n}{'☆' * (5 - stars_n)}  \n"
+                            f"<small style='opacity:0.75'>{html.escape(created_at or '')}</small>",
                             unsafe_allow_html=True,
                         )
                         if (comment or "").strip():
