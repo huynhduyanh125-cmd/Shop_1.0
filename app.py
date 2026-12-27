@@ -176,39 +176,42 @@ def image_to_data_uri(image_path: Optional[str]) -> Optional[str]:
         return None
     return _encode_image_b64(image_path, mtime)
 
-
+###################################################################################################################
 def inject_gallery_css():
     st.markdown(
         """<style>
+/* --- 60% TRẮNG NGÀ (NỀN CHỦ ĐẠO) --- */
 .stApp {
-    background: linear-gradient(160deg, #1d224f 0%, #2b3370 52%, #1a2048 100%) !important;
-    color: #f4f6ff;
+    background: #FAF8F5 !important;
+    color: #1F2421;
 }
 [data-testid="stHeader"] {
     background: transparent !important;
 }
 [data-testid="stHeader"] button, [data-testid="stToolbar"] {
-    color: #eef2ff !important;
+    color: #1F2421 !important;
 }
 [data-testid="stSidebar"] {
-    background: #161b3e !important;
-    border-right: 1px solid rgba(180, 195, 255, 0.16);
+    background: #F3EFEA !important;
+    border-right: 1px solid rgba(31, 36, 33, 0.12);
 }
 [data-testid="stSidebar"] h1,
 [data-testid="stSidebar"] h2,
 [data-testid="stSidebar"] label,
 [data-testid="stSidebar"] p {
-    color: #edf0ff !important;
+    color: #1F2421 !important;
 }
 .block-container {
     padding-top: 1.8rem !important;
     max-width: 1240px !important;
 }
+
+/* --- THANH TAB DANH MỤC --- */
 .hero-tabs {
     display: flex;
     align-items: center;
     gap: 28px;
-    border-bottom: 1px solid rgba(190, 200, 240, 0.28);
+    border-bottom: 1.5px solid rgba(31, 36, 33, 0.15);
     margin-bottom: 20px;
     overflow-x: auto;
     scrollbar-width: none;
@@ -222,20 +225,23 @@ def inject_gallery_css():
     padding: 10px 4px 12px;
     font-size: 1rem;
     font-weight: 500;
-    color: #b8c3e6 !important;
+    color: #5A605C !important;
     text-decoration: none !important;
     white-space: nowrap;
     border-bottom: 3px solid transparent;
     transition: color 0.15s ease, border-color 0.15s ease;
 }
 .hero-tab:hover {
-    color: #fff6cf !important;
+    color: #1F2421 !important;
 }
+/* 10% Cam cháy cho Tab đang chọn */
 .hero-tab.active, .hero-tab.active:visited {
-    color: #f8e396 !important;
+    color: #E85D2A !important;
     font-weight: 700;
-    border-bottom: 3px solid #f0c954;
+    border-bottom: 3px solid #E85D2A;
 }
+
+/* --- LƯỚI SẢN PHẨM --- */
 .hero-grid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -256,25 +262,28 @@ def inject_gallery_css():
         gap: 18px;
     }
 }
+
+/* --- 30% ĐEN THAN (KHUNG VIỀN & CHỮ) --- */
 .hero-card, .hero-card:visited {
     display: flex;
     flex-direction: column;
     text-decoration: none !important;
-    border: 1px solid rgba(185, 200, 255, 0.24);
-    background: #5a69a1;
+    border: 1.5px solid #2B302C;
+    border-radius: 8px;
+    background: #FFFFFF;
     overflow: hidden;
     transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .hero-card:hover {
     transform: translateY(-3px);
-    border-color: #f0c954;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+    border-color: #E85D2A;
+    box-shadow: 0 8px 20px rgba(31, 36, 33, 0.12);
 }
 .hero-img-wrap {
     position: relative;
     width: 100%;
     aspect-ratio: 3 / 4;
-    background: #141935;
+    background: #EFECE6;
     overflow: hidden;
     display: flex;
     align-items: center;
@@ -287,10 +296,10 @@ def inject_gallery_css():
     display: block;
 }
 .hero-img-wrap.is-sold-out img {
-    filter: brightness(0.45) grayscale(38%);
+    filter: brightness(0.55) grayscale(45%);
 }
 .no-img {
-    color: #b8c3e6;
+    color: #5A605C;
     font-size: 0.9rem;
 }
 .sold-out-overlay {
@@ -299,81 +308,97 @@ def inject_gallery_css():
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.26);
+    background: rgba(31, 36, 33, 0.25);
     z-index: 2;
 }
 .sold-out-badge {
-    background: rgba(220, 53, 69, 0.95);
-    color: #ffffff;
+    background: #1F2421;
+    color: #FAF8F5;
     font-weight: 700;
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     letter-spacing: 0.08em;
     padding: 7px 16px;
     border-radius: 5px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
+
+/* Lớp phủ tên sản phẩm dưới đáy ảnh */
 .hero-name-overlay {
     position: absolute;
     left: 0;
     right: 0;
     bottom: 0;
     padding: 36px 8px 9px;
-    background: linear-gradient(to top, rgba(16, 22, 54, 0.94) 0%, rgba(16, 22, 54, 0.56) 55%, transparent 100%);
+    background: linear-gradient(to top, rgba(31, 36, 33, 0.9) 0%, rgba(31, 36, 33, 0.5) 55%, transparent 100%);
     text-align: center;
     z-index: 1;
 }
 .hero-name {
-    color: #ffffff;
+    color: #FAF8F5;
     font-size: 0.96rem;
     font-weight: 600;
     line-height: 1.25;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
 }
+
+/* --- PHẦN CHÂN THẺ (GIÁ TIỀN / NÚT MUA - 10% CAM CHÁY) --- */
 .hero-footer {
-    background: #5b6aa3;
-    color: #edf1ff;
+    background: #E85D2A;
+    color: #FFFFFF;
     text-align: center;
     padding: 9px 6px;
-    font-size: 0.92rem;
-    font-weight: 500;
+    font-size: 0.94rem;
+    font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: background 0.15s ease;
+}
+.hero-card:hover .hero-footer {
+    background: #D14B1A;
 }
 .hero-footer.sold-out {
-    background: #464f78;
-    color: #ccd3f0;
+    background: #2B302C;
+    color: #B0B5B1;
+    font-weight: 500;
 }
+.hero-card:hover .hero-footer.sold-out {
+    background: #1F2421;
+}
+
+/* --- TRẠNG THÁI TRỐNG & CHATBOT --- */
 .empty-gallery {
     text-align: center;
     padding: 56px 20px;
-    border: 1px dashed rgba(190, 200, 240, 0.35);
+    border: 1.5px dashed rgba(31, 36, 33, 0.3);
     border-radius: 10px;
-    color: #d6ddf8;
+    color: #1F2421;
     font-size: 1rem;
-    background: rgba(255, 255, 255, 0.04);
+    background: #FFFFFF;
 }
 .gallery-chat-title {
-    color: #f8e396;
+    color: #E85D2A;
     font-size: 1.2rem;
     font-weight: 700;
     margin-top: 8px;
 }
 [data-testid="stChatMessage"] {
-    background: rgba(255, 255, 255, 0.08);
+    background: #FFFFFF;
+    border: 1px solid rgba(31, 36, 33, 0.15);
     border-radius: 12px;
 }
 [data-testid="stChatMessage"] p {
-    color: #f4f6ff !important;
+    color: #1F2421 !important;
 }
 </style>""",
         unsafe_allow_html=True,
     )
 
+############################################################################################################################################
 
 def inject_detail_css():
     st.markdown(
