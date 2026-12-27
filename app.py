@@ -33,7 +33,7 @@ def get_conn():
 
 def init_db():
  with closing(get_conn()) as conn:
- with conn:
+     with conn:
      conn.execute(
      """CREATE TABLE IF NOT EXISTS products (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
