@@ -31,9 +31,11 @@ def get_conn():
  return sqlite3.connect(DB_NAME, timeout=10)
 
 
+
 def init_db():
- with closing(get_conn()) as conn:
-     with conn:
+    with closing(get_conn()) as conn, conn:
+        conn.execute(
+ 
      conn.execute(
      """CREATE TABLE IF NOT EXISTS products (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
