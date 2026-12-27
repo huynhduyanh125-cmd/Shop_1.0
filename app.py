@@ -285,7 +285,7 @@ def get_admin_password() -> str:
     try:
         return str(st.secrets["ADMIN_PASSWORD"])
     except Exception:
-        return os.environ.get("ADMIN_PASSWORD", "123456")
+        return os.environ.get("ADMIN_PASSWORD", "12345")
 
 
 def build_messenger_link(base_url: str, message: str) -> str:
