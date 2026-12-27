@@ -12,10 +12,10 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 st.set_page_config(
- page_title="Tiệm Đồ Secondhand",
- page_icon="🛍️",
- layout="wide",
- initial_sidebar_state="collapsed",
+    page_title="Tiệm Đồ Secondhand",
+    page_icon="🛍️",
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 # --- KHỞI TẠO ĐƯỜNG DẪN TUYỆT ĐỐI & DATABASE ---
@@ -28,155 +28,154 @@ DEFAULT_CATEGORIES = "Áo thun, Áo sơ mi, Áo khoác, Quần, Váy / Đầm, P
 
 
 def get_conn():
- return sqlite3.connect(DB_NAME, timeout=10)
-
+    return sqlite3.connect(DB_NAME, timeout=10)
 
 
 def init_db():
-    with closing(get_conn()) as conn, conn:
-       
- 
-       conn.execute(
-        """CREATE TABLE IF NOT EXISTS products (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT,
-        price TEXT,
-        quantity INTEGER,
-        image_path TEXT,
-        category TEXT DEFAULT 'Chưa phân loại'
-        )"""
-     )
-     # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
-     existing_cols = [
-     row[1] for row in conn.execute("PRAGMA table_info(products)").fetchall()
-     ]
- if "category" not in existing_cols:
-  conn.execute(
-      "ALTER TABLE products ADD COLUMN category TEXT DEFAULT 'Chưa phân loại'"
-      )
+    with closing(get_conn()) as conn:
+        with conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS products (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT,
+                    price TEXT,
+                    quantity INTEGER,
+                    image_path TEXT,
+                    category TEXT DEFAULT 'Chưa phân loại'
+                )"""
+            )
+            # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
+            existing_cols = [
+                row[1] for row in conn.execute("PRAGMA table_info(products)").fetchall()
+            ]
+            if "category" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE products ADD COLUMN category TEXT DEFAULT 'Chưa phân loại'"
+                )
 
-     conn.execute(
-     """CREATE TABLE IF NOT EXISTS settings (
-     key TEXT PRIMARY KEY,
- value TEXT
- )"""
-  )
-  conn.execute(
-  "INSERT OR IGNORE INTO settings (key, value) VALUES ('messenger_link', 'https://m.me')"
-  )
-  conn.execute(
-  "INSERT OR IGNORE INTO settings (key, value) VALUES ('chatbot_enabled', '0')"
-  )
-  conn.execute(
-  "INSERT OR IGNORE INTO settings (key, value) VALUES ('categories', ?)",
-  (DEFAULT_CATEGORIES,),
-  )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )"""
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('messenger_link', 'https://m.me')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('chatbot_enabled', '0')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('categories', ?)",
+                (DEFAULT_CATEGORIES,),
+            )
 
 
 init_db()
 
 
 def get_settings() -> dict:
- with closing(get_conn()) as conn:
- rows = conn.execute("SELECT key, value FROM settings").fetchall()
- return dict(rows)
+    with closing(get_conn()) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return dict(rows)
 
 
 def get_categories(settings: dict) -> list:
- raw = settings.get("categories") or DEFAULT_CATEGORIES
- cats = []
- for part in raw.split(","):
- cleaned = part.strip()
- if cleaned and cleaned.lower() != "tất cả" and cleaned not in cats:
- cats.append(cleaned)
- return cats or [c.strip() for c in DEFAULT_CATEGORIES.split(",")]
+    raw = settings.get("categories") or DEFAULT_CATEGORIES
+    cats = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned.lower() != "tất cả" and cleaned not in cats:
+            cats.append(cleaned)
+    return cats or [c.strip() for c in DEFAULT_CATEGORIES.split(",")]
 
 
 def get_admin_password() -> str:
- try:
- return str(st.secrets["ADMIN_PASSWORD"])
- except Exception:
- return os.environ.get("ADMIN_PASSWORD", "123456")
+    try:
+        return str(st.secrets["ADMIN_PASSWORD"])
+    except Exception:
+        return os.environ.get("ADMIN_PASSWORD", "123456")
 
 
 def build_messenger_link(base_url: str, message: str) -> str:
- url = (base_url or "").strip()
- if not url:
- return "https://m.me"
- if not url.startswith(("http://", "https://")):
- url = "https://" + url
- parsed = urllib.parse.urlsplit(url)
- if parsed.scheme not in ("http", "https") or not parsed.netloc:
- return "https://m.me"
- query_params = [
- (k, v)
- for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
- if k != "text"
- ]
- query_params.append(("text", message))
- new_query = urllib.parse.urlencode(query_params)
- return urllib.parse.urlunsplit(
- (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
- )
+    url = (base_url or "").strip()
+    if not url:
+        return "https://m.me"
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return "https://m.me"
+    query_params = [
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if k != "text"
+    ]
+    query_params.append(("text", message))
+    new_query = urllib.parse.urlencode(query_params)
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
+    )
 
 
 def make_query_url(**params) -> str:
- clean = {k: str(v) for k, v in params.items() if v is not None and str(v) != ""}
- if not clean:
- return "?"
- return "?" + urllib.parse.urlencode(clean)
+    clean = {k: str(v) for k, v in params.items() if v is not None and str(v) != ""}
+    if not clean:
+        return "?"
+    return "?" + urllib.parse.urlencode(clean)
 
 
 def save_uploaded_image(uploaded_file) -> str:
- """Tự xoay ảnh điện thoại, thu gọn dung lượng và lưu tên duy nhất."""
- uploaded_file.seek(0)
- img = Image.open(uploaded_file)
- img = ImageOps.exif_transpose(img)
- if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
- bg = Image.new("RGB", img.size, (255, 255, 255))
- rgba = img.convert("RGBA")
- bg.paste(rgba, mask=rgba.split()[3])
- img = bg
- else:
- img = img.convert("RGB")
- img.thumbnail((960, 960))
- filename = f"{uuid.uuid4().hex}.jpg"
- file_path = os.path.join(UPLOAD_DIR, filename)
- img.save(file_path, format="JPEG", quality=82, optimize=True)
- return file_path
+    """Tự xoay ảnh điện thoại, thu gọn dung lượng và lưu tên duy nhất."""
+    uploaded_file.seek(0)
+    img = Image.open(uploaded_file)
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        rgba = img.convert("RGBA")
+        bg.paste(rgba, mask=rgba.split()[3])
+        img = bg
+    else:
+        img = img.convert("RGB")
+    img.thumbnail((960, 960))
+    filename = f"{uuid.uuid4().hex}.jpg"
+    file_path = os.path.join(UPLOAD_DIR, filename)
+    img.save(file_path, format="JPEG", quality=82, optimize=True)
+    return file_path
 
 
 def safe_remove_file(path: Optional[str]):
- try:
- if path and os.path.isfile(path):
- abs_upload = os.path.abspath(UPLOAD_DIR)
- abs_target = os.path.abspath(path)
- if os.path.commonpath([abs_upload, abs_target]) == abs_upload:
- os.remove(abs_target)
- except OSError:
- pass
+    try:
+        if path and os.path.isfile(path):
+            abs_upload = os.path.abspath(UPLOAD_DIR)
+            abs_target = os.path.abspath(path)
+            if os.path.commonpath([abs_upload, abs_target]) == abs_upload:
+                os.remove(abs_target)
+    except OSError:
+        pass
 
 
 @st.cache_data(show_spinner=False)
 def _encode_image_b64(image_path: str, mtime: float) -> Optional[str]:
- ext = os.path.splitext(image_path)[1].lower().lstrip(".")
- mime = "jpeg" if ext in ("jpg", "jpeg") else (ext if ext in ("png", "webp", "gif") else "jpeg")
- try:
- with open(image_path, "rb") as f:
- b64 = base64.b64encode(f.read()).decode("utf-8")
- return f"data:image/{mime};base64,{b64}"
- except OSError:
- return None
+    ext = os.path.splitext(image_path)[1].lower().lstrip(".")
+    mime = "jpeg" if ext in ("jpg", "jpeg") else (ext if ext in ("png", "webp", "gif") else "jpeg")
+    try:
+        with open(image_path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        return f"data:image/{mime};base64,{b64}"
+    except OSError:
+        return None
 
 
 def image_to_data_uri(image_path: Optional[str]) -> Optional[str]:
- if not image_path or not os.path.isfile(image_path):
- return None
- try:
- mtime = os.path.getmtime(image_path)
- except OSError:
- return None
- return _encode_image_b64(image_path, mtime
+    if not image_path or not os.path.isfile(image_path):
+        return None
+    try:
+        mtime = os.path.getmtime(image_path)
+    except OSError:
+        return None
+    return _encode_image_b64(image_path, mtime)
+
 
 ###################################################################################################################
 def inject_gallery_css():
