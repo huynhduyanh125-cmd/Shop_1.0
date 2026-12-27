@@ -34,41 +34,41 @@ def get_conn():
 def init_db():
  with closing(get_conn()) as conn:
  with conn:
- conn.execute(
- """CREATE TABLE IF NOT EXISTS products (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT,
- price TEXT,
- quantity INTEGER,
- image_path TEXT,
- category TEXT DEFAULT 'Chưa phân loại'
- )"""
- )
- # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
- existing_cols = [
- row[1] for row in conn.execute("PRAGMA table_info(products)").fetchall()
- ]
+     conn.execute(
+     """CREATE TABLE IF NOT EXISTS products (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     name TEXT,
+     price TEXT,
+     quantity INTEGER,
+     image_path TEXT,
+     category TEXT DEFAULT 'Chưa phân loại'
+     )"""
+     )
+     # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
+     existing_cols = [
+     row[1] for row in conn.execute("PRAGMA table_info(products)").fetchall()
+     ]
  if "category" not in existing_cols:
- conn.execute(
- "ALTER TABLE products ADD COLUMN category TEXT DEFAULT 'Chưa phân loại'"
- )
+  conn.execute(
+      "ALTER TABLE products ADD COLUMN category TEXT DEFAULT 'Chưa phân loại'"
+      )
 
- conn.execute(
- """CREATE TABLE IF NOT EXISTS settings (
- key TEXT PRIMARY KEY,
+     conn.execute(
+     """CREATE TABLE IF NOT EXISTS settings (
+     key TEXT PRIMARY KEY,
  value TEXT
  )"""
- )
- conn.execute(
- "INSERT OR IGNORE INTO settings (key, value) VALUES ('messenger_link', 'https://m.me')"
- )
- conn.execute(
- "INSERT OR IGNORE INTO settings (key, value) VALUES ('chatbot_enabled', '0')"
- )
- conn.execute(
- "INSERT OR IGNORE INTO settings (key, value) VALUES ('categories', ?)",
- (DEFAULT_CATEGORIES,),
- )
+  )
+  conn.execute(
+  "INSERT OR IGNORE INTO settings (key, value) VALUES ('messenger_link', 'https://m.me')"
+  )
+  conn.execute(
+  "INSERT OR IGNORE INTO settings (key, value) VALUES ('chatbot_enabled', '0')"
+  )
+  conn.execute(
+  "INSERT OR IGNORE INTO settings (key, value) VALUES ('categories', ?)",
+  (DEFAULT_CATEGORIES,),
+  )
 
 
 init_db()
