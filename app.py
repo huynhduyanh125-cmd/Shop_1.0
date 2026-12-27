@@ -44,7 +44,6 @@ def init_db():
                     category TEXT DEFAULT 'Chưa phân loại'
                 )"""
             )
-            # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
             existing_cols = [
                 row[1] for row in conn.execute("PRAGMA table_info(products)").fetchall()
             ]
@@ -175,6 +174,194 @@ def image_to_data_uri(image_path: Optional[str]) -> Optional[str]:
     except OSError:
         return None
     return _encode_image_b64(image_path, mtime)
+
+
+# --- CSS TRANG DANH SÁCH SẢN PHẨM (60% TRẮNG NGÀ - 30% ĐEN THAN - 10% CAM CHÁY) ---
+def inject_gallery_css():
+    st.markdown(
+        """<style>
+/* --- 60% TRẮNG NGÀ (NỀN CHỦ ĐẠO) --- */
+.stApp {
+    background: #FAF8F5 !important;
+    color: #1F2421;
+}
+[data-testid="stHeader"] {
+    background: transparent !important;
+}
+[data-testid="stHeader"] button, [data-testid="stToolbar"] {
+    color: #1F2421 !important;
+}
+[data-testid="stSidebar"] {
+    background: #F3EFEA !important;
+    border-right: 1px solid rgba(31, 36, 33, 0.12);
+}
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] p {
+    color: #1F2421 !important;
+}
+.block-container {
+    padding-top: 1.8rem !important;
+    max-width: 1240px !important;
+}
+
+/* --- BANNER ĐẦU TRANG (LOGO + ẢNH NỀN KẾ BÊN/PHÍA SAU) --- */
+.shop-header-banner {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 24px 28px;
+    margin-bottom: 22px;
+    border-radius: 12px;
+    border: 1.5px solid #2B302C;
+    background-color: #1F2421;
+    background-size: cover;
+    background-position: center;
+    overflow: hidden;
+    box-shadow: 0 6px 18px rgba(31, 36, 33, 0.12);
+}
+.shop-header-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        90deg,
+        rgba(31, 36, 33, 0.94) 0%,
+        rgba(31, 36, 33, 0.78) 45%,
+        rgba(31, 36, 33, 0.25) 100%
+    );
+    z-index: 1;
+}
+.shop-logo-box {
+    position: relative;
+    z-index: 2;
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    border: 2.5px solid #E85D2A;
+    background: #FAF8F5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.shop-logo-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.shop-logo-fallback {
+    font-size: 2rem;
+}
+.shop-brand-info {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.shop-brand-title {
+    color: #FAF8F5;
+    font-size: 1.65rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.shop-brand-sub {
+    color: #E85D2A;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+}
+@media (max-width: 640px) {
+    .shop-header-banner {
+        padding: 18px 16px;
+        gap: 14px;
+    }
+    .shop-logo-box {
+        width: 60px;
+        height: 60px;
+    }
+    .shop-brand-title {
+        font-size: 1.25rem;
+    }
+}
+
+/* --- THANH TAB DANH MỤC --- */
+.hero-tabs {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    border-bottom: 1.5px solid rgba(31, 36, 33, 0.15);
+    margin-bottom: 20px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.hero-tabs::-webkit-scrollbar {
+    display: none;
+}
+.hero-tab, .hero-tab:visited {
+    position: relative;
+    flex: 0 0 auto;
+    padding: 10px 4px 12px;
+    font-size: 1rem;
+    font-weight: 500;
+    color: #5A605C !important;
+    text-decoration: none !important;
+    white-space: nowrap;
+    border-bottom: 3px solid transparent;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+.hero-tab:hover {
+    color: #1F2421 !important;
+}
+.hero-tab.active, .hero-tab.active:visited {
+    color: #E85D2A !important;
+    font-weight: 700;
+    border-bottom: 3px solid #E85D2A;
+}
+
+/* --- LƯỚI SẢN PHẨM --- */
+.hero-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 14px;
+}
+@media (max-width: 1024px) {
+    .hero-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+    }
+}
+@media (max-width: 640px) {
+    .hero-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+    .hero-tabs {
+        gap: 18px;
+    }
+}
+
+/* --- 30% ĐEN THAN (KHUNG VIỀN & CHỮ) --- */
+.hero-card, .hero-card:visited {
+    display: flex;
+    flex-direction: column;
+    text-decoration: none !important;
+    border: 1.5px solid #2B302C;
+    border-radius: 8px;
+    background: #FFFFFF;
+    overflow: hidden;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.hero-card:hover {
+    transform: translateY(-3px);
+    border-color: #E85D2A;
+    box-shadow: 0 8px 20px rgba(31, 36, 33, 0.12);
 
 ###################################################################################################################
 def inject_gallery_css():
