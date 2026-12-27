@@ -23,6 +23,7 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 DB_NAME = os.path.join(BASE_DIR, "shop_streamlit.db")
 
+SHOP_NAME = "MỘT XÍU 2HAND"
 DEFAULT_CATEGORIES = "Áo thun, Áo sơ mi, Áo khoác, Quần, Váy / Đầm"
 FEEDBACK_TAB = "Feedback"
 SHOP_STATUS_TEXT = "Chủ shop vừa truy cập gần đây"
@@ -169,7 +170,7 @@ except Exception:
     _page_icon = "🛍️"
 
 st.set_page_config(
-    page_title="Tiệm Đồ Secondhand",
+    page_title=SHOP_NAME,
     page_icon=_page_icon,
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -277,8 +278,9 @@ def image_to_data_uri(image_path: Optional[str]) -> Optional[str]:
 
 def build_logo_html(logo_path: str, css_class: str = "shop-logo-img") -> str:
     data_uri = image_to_data_uri(logo_path)
+    safe_alt = html.escape(f"Logo {SHOP_NAME}")
     if data_uri:
-        return f'<img class="{css_class}" src="{data_uri}" alt="Logo shop" />'
+        return f'<img class="{css_class}" src="{data_uri}" alt="{safe_alt}" />'
     fallback_cls = "detail-logo-fallback" if "detail" in css_class else "shop-logo-fallback"
     return f'<div class="{fallback_cls}">🛍️</div>'
 
@@ -1422,12 +1424,13 @@ def build_product_card_html(item: tuple, selected_cat: str = "Tất cả") -> st
 
 def render_shop_header_and_tabs(logo_path: str, all_tabs: list, selected_cat: str):
     logo_html = build_logo_html(logo_path, "shop-logo-img")
+    safe_shop_name = html.escape(SHOP_NAME)
     safe_status = html.escape(SHOP_STATUS_TEXT)
     header_html = (
         f'<div class="shop-header">'
         f"{logo_html}"
         f'<div class="shop-header-meta">'
-        f'<div class="shop-title">TIỆM ĐỒ SECONDHAND</div>'
+        f'<div class="shop-title">{safe_shop_name}</div>'
         f'<div class="shop-status"><span class="status-dot"></span><span>{safe_status}</span></div>'
         f"</div>"
         f"</div>"
@@ -1588,6 +1591,7 @@ if page == "Gian hàng (Khách)":
         clean_sale = (sale_price or "").strip()
         has_sale = bool(clean_sale)
 
+        safe_shop_name = html.escape(SHOP_NAME)
         safe_name = html.escape(name or "Sản phẩm")
         safe_price = html.escape(clean_price)
         safe_sale = html.escape(clean_sale)
@@ -1647,7 +1651,7 @@ if page == "Gian hàng (Khách)":
         detail_html = (
             f'<div class="detail-brand-bar">'
             f"{detail_logo_html}"
-            f'<div class="detail-brand-name">Tiệm Đồ Secondhand</div>'
+            f'<div class="detail-brand-name">{safe_shop_name}</div>'
             f"</div>"
             f'<div class="detail-card">'
             f'<div class="detail-img-wrap{sold_cls}">'
@@ -1797,7 +1801,6 @@ if page == "Gian hàng (Khách)":
                     if saved_state and saved_state.get("digest") == img_digest:
                         res = saved_state["result"]
                         if not res.get("error"):
-                            rec_ids = set(res.get("recommended_ids") or [])
                             product_by_id = {p[0]: p for p in all_products}
                             rec_items = [
                                 product_by_id[rid]
