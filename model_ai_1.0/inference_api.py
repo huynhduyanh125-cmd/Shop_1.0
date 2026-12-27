@@ -22,6 +22,9 @@ from torchvision import models, transforms
 
 # --- CẤU HÌNH ---
 MODEL_PATH = os.environ.get("MODEL_PATH", "best_efficientnet_b7.pt")
+HF_REPO_ID = os.environ.get("HF_REPO_ID", "").strip()  # VD: "username/shop2-efficientnet-b7"
+HF_FILENAME = os.environ.get("HF_FILENAME", "best_efficientnet_b7.pt").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip() or None  # Chỉ cần nếu repo Hugging Face để private
 API_KEY = os.environ.get("AI_API_KEY", "").strip()  # Để trống nếu gọi trực tiếp từ app.py hiện tại
 MAX_RECOMMENDATIONS = int(os.environ.get("MAX_RECOMMENDATIONS", "4"))
 ENABLE_TTA = os.environ.get("ENABLE_TTA", "auto").strip().lower()  # auto | true | false
@@ -165,13 +168,32 @@ def build_efficientnet_b7(num_classes: int, head_hidden_dim: int = 512) -> nn.Mo
     return model
 
 
-def load_model_bundle(model_path: str) -> Dict[str, Any]:
-    if not os.path.isfile(model_path):
-        raise FileNotFoundError(
-            f"Không tìm thấy checkpoint model tại '{model_path}'. "
-            "Hãy train model trên Google Colab và đặt biến môi trường MODEL_PATH."
+def resolve_model_path(local_path: str) -> str:
+    if os.path.isfile(local_path):
+        return local_path
+    if HF_REPO_ID:
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as exc:
+            raise RuntimeError(
+                "Cần cài huggingface_hub để tải model từ Hugging Face (pip install huggingface_hub)."
+            ) from exc
+        downloaded = hf_hub_download(
+            repo_id=HF_REPO_ID,
+            filename=HF_FILENAME,
+            repo_type="model",
+            token=HF_TOKEN,
         )
-    ckpt = torch.load(model_path, map_location=DEVICE, weights_only=False)
+        return downloaded
+    raise FileNotFoundError(
+        f"Không tìm thấy checkpoint model tại '{local_path}' và chưa đặt HF_REPO_ID. "
+        "Hãy train model trên Google Colab rồi đặt biến môi trường MODEL_PATH hoặc HF_REPO_ID."
+    )
+
+
+def load_model_bundle(model_path: str) -> Dict[str, Any]:
+    resolved_path = resolve_model_path(model_path)
+    ckpt = torch.load(resolved_path, map_location=DEVICE, weights_only=False)
     classes: List[str] = ckpt["classes"]
     img_size: int = int(ckpt.get("img_size", 384))
     mean = ckpt.get("mean", [0.485, 0.456, 0.406])
@@ -386,6 +408,15 @@ def decode_base64_image(raw_b64: str) -> Image.Image:
         raise HTTPException(status_code=400, detail="image_base64 không hợp lệ.") from exc
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "Shop_2.0 EfficientNet-B7 Inference API",
+        "endpoints": {"health": "/health", "predict": "POST /predict"},
+        "status": "ok" if STATE.get("bundle") else "loading",
+    }
+
+
 @app.get("/health")
 def health():
     bundle = STATE.get("bundle")
@@ -393,6 +424,8 @@ def health():
         "status": "ok" if bundle else "loading",
         "device": str(DEVICE),
         "model": "EfficientNet-B7",
+        "hf_repo_id": HF_REPO_ID or None,
+        "hf_filename": HF_FILENAME if HF_REPO_ID else None,
         "num_classes": len(bundle["classes"]) if bundle else 0,
         "img_size": bundle["img_size"] if bundle else None,
         "val_metrics": bundle.get("val_metrics", {}) if bundle else {},
