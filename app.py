@@ -34,17 +34,17 @@ def get_conn():
 
 def init_db():
     with closing(get_conn()) as conn, conn:
-        conn.execute(
+       
  
-     conn.execute(
-     """CREATE TABLE IF NOT EXISTS products (
-     id INTEGER PRIMARY KEY AUTOINCREMENT,
-     name TEXT,
-     price TEXT,
-     quantity INTEGER,
-     image_path TEXT,
-     category TEXT DEFAULT 'Chưa phân loại'
-     )"""
+       conn.execute(
+        """CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        price TEXT,
+        quantity INTEGER,
+        image_path TEXT,
+        category TEXT DEFAULT 'Chưa phân loại'
+        )"""
      )
      # Tự động thêm cột category nếu dùng lại file shop_streamlit.db cũ
      existing_cols = [
