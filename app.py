@@ -414,130 +414,75 @@ def run_cv_model_inference(
     model_url: str,
     products: list,
     categories: list,
+    preferred_color: str = "",
 ) -> dict:
-    """Hàm chờ kết nối model thị giác máy tính (Computer Vision).
+    import json
+    from google import genai
+    from google.genai import types
 
-    Khi gắn API model trong tương lai:
-    - Hệ thống gửi HTTP POST JSON: {"image_base64": "...", "categories": [...], "products": [...]}
-    - API nên trả JSON có thể gồm một hoặc nhiều trường sau:
-        {
-            "predicted_category": "Áo khoác",
-            "recommended_ids": [3, 7, 12],
-            "labels": ["áo khoác", "jean", "vintage"],
-            "message": "Gợi ý các mẫu phù hợp..."
-        }
-    """
     color_label, color_hex = get_image_color_hint(image_obj)
     in_stock = [p for p in products if int(p[3] or 0) > 0]
-    clean_url = sanitize_http_url(model_url)
 
-    # --- CHẾ ĐỘ CHỜ MODEL (KHI CHƯA NHẬP LINK TRONG ADMIN) ---
-    if not clean_url:
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
         return {
             "mode": "demo",
             "color_label": color_label,
             "color_hex": color_hex,
             "predicted_category": "",
-            "labels": [],
-            "recommended_ids": [p[0] for p in in_stock[:4]],
-            "message": (
-                "Hệ thống hiện chưa gắn link model thị giác máy tính trong trang Admin, "
-                "nên đang hiển thị tông màu ảnh và một vài mẫu còn hàng để bạn xem trước giao diện gợi ý."
-            ),
-            "error": "",
+            "recommended_ids": [p[0] for p in in_stock[:3]],
+            "labels": ["chua-gan-api-key"],
+            "message": "Chưa cấu hình GEMINI_API_KEY trong phần Secrets của Streamlit nên đang hiển thị mẫu gợi ý tạm.",
         }
-
-    # --- GỌI MODEL THỊ GIÁC MÁY TÍNH TỪ LINK ĐÃ CẤU HÌNH ---
-    # [BẠN CÓ THỂ TÙY CHỈNH PAYLOAD / HEADER / AUTHORIZATION TẠI ĐÂY NẾU DÙNG HUGGING FACE, ROBOFLOW, FASTAPI...]
-    payload = {
-        "image_base64": base64.b64encode(image_bytes).decode("utf-8"),
-        "categories": categories,
-        "products": [
-            {"id": p[0], "name": p[1], "category": p[5], "quantity": int(p[3] or 0)}
-            for p in in_stock
-        ],
-    }
-    req = urllib.request.Request(
-        clean_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "SecondhandShop-CV-Client/1.0",
-        },
-        method="POST",
-    )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_body = resp.read().decode("utf-8", errors="replace")
-        data = json.loads(raw_body)
-        if not isinstance(data, dict):
-            raise ValueError("Phản hồi model không phải JSON object.")
+        client = genai.Client(api_key=api_key)
 
-        valid_ids = {p[0] for p in products}
-        raw_ids = data.get("recommended_ids") or []
-        rec_ids = []
-        if isinstance(raw_ids, list):
-            for rid in raw_ids:
-                try:
-                    rid_int = int(rid)
-                except (ValueError, TypeError):
-                    continue
-                if rid_int in valid_ids and rid_int not in rec_ids:
-                    rec_ids.append(rid_int)
+        # Chỉ gửi các món còn hàng trong kho cho AI đọc
+        product_list_for_ai = [
+            {"id": p[0], "info": str(p[1:6])}
+            for p in in_stock
+        ]
+        inventory_text = json.dumps(product_list_for_ai, ensure_ascii=False)
 
-        pred_cat = str(
-            data.get("predicted_category") or data.get("category") or data.get("label") or ""
-        ).strip()
+        color_note = (
+            f"Khách hàng ĐẶC BIỆT THÍCH phối với màu: {preferred_color}. Hãy ưu tiên đánh giá độ hợp và chọn đồ có màu này trong kho."
+            if preferred_color and preferred_color != "Để AI tự chọn màu hợp nhất"
+            else "Khách hàng chưa chọn màu cố định, hãy tự đề xuất màu phối hợp nhất."
+        )
 
-        raw_labels = data.get("labels") or data.get("tags") or []
-        labels = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
+        prompt = f"""
+        Bạn là stylist của shop đồ si 'MỘT XÍU 2HAND'.
+        Hãy xem ảnh món đồ khách vừa tải lên.
+        {color_note}
 
-        # Nếu API chỉ trả loại quần áo dự đoán mà chưa trả danh sách ID thì tự lọc sản phẩm cùng loại
-        if not rec_ids and pred_cat:
-            rec_ids = [
-                p[0]
-                for p in in_stock
-                if (p[5] or "").strip().lower() == pred_cat.lower()
-            ][:4]
+        Danh sách kho đồ CÒN HÀNG của shop (mỗi món có id và thông tin):
+        {inventory_text}
 
-        msg = str(data.get("message") or data.get("suggestion") or "").strip()
-        if not msg:
-            msg = (
-                f"Model đã phân tích ảnh và gợi ý các mẫu thuộc nhóm '{pred_cat}'."
-                if pred_cat
-                else "Model đã phân tích ảnh và trả về danh sách gợi ý phù hợp."
-            )
+        Hãy trả về DUY NHẤT một chuỗi JSON theo đúng cấu trúc sau:
+        {{
+            "mode": "live",
+            "color_label": "Tên tông màu khuyên phối / màu món đồ (VD: Trắng kem & Be)",
+            "color_hex": "#e8d8c3",
+            "predicted_category": "Loại món đồ trong ảnh (VD: Quần jean ống suông)",
+            "message": "Nhận xét ngắn gọn, thân thiện về món đồ trong ảnh, màu khách thích và gợi ý cách phối.",
+            "labels": ["vintage", "de-phoi", "y2k"],
+            "recommended_ids": [id1, id2, id3]
+        }}
+        Lưu ý: recommended_ids chỉ chứa tối đa 4 id có thật trong danh sách kho đồ ở trên (giữ đúng kiểu dữ liệu của id).
+        """
 
-        return {
-            "mode": "remote",
-            "color_label": color_label,
-            "color_hex": color_hex,
-            "predicted_category": pred_cat,
-            "labels": labels,
-            "recommended_ids": rec_ids,
-            "message": msg,
-            "error": "",
-        }
-    except urllib.error.HTTPError as e:
-        err_text = f"Endpoint model trả mã lỗi HTTP {e.code}. Vui lòng kiểm tra lại link model hoặc định dạng API trong Admin."
-    except urllib.error.URLError:
-        err_text = "Không kết nối được tới link model AI thị giác máy tính. Vui lòng kiểm tra lại đường dẫn trong Admin."
-    except TimeoutError:
-        err_text = "Model AI phản hồi quá lâu (timeout 15s). Vui lòng thử lại sau."
-    except Exception:
-        err_text = "Không đọc được kết quả JSON từ model AI. Vui lòng kiểm tra định dạng phản hồi của API."
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[image_obj, prompt],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json"
+            ),
+        )
+        return json.loads(response.text)
 
-    return {
-        "mode": "remote",
-        "color_label": color_label,
-        "color_hex": color_hex,
-        "predicted_category": "",
-        "labels": [],
-        "recommended_ids": [],
-        "message": "",
-        "error": err_text,
-    }
+    except Exception as e:
+        return {"error": f"Không thể phân tích ảnh lúc này: {e}"}
 
 
 def inject_gallery_css():
