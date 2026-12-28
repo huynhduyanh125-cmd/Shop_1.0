@@ -120,7 +120,7 @@ def get_social_links(settings: dict) -> list:
     links.extend(other_items)
     return links
 
-
+@st.cache_resource
 def init_db():
     with closing(get_conn()) as conn:
         with conn:
@@ -242,10 +242,27 @@ def init_db():
                 )
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_settings() -> dict:
     with closing(get_conn()) as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
     return dict(rows)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_all_products() -> list:
+    with closing(get_conn()) as conn:
+        return conn.execute(
+            "SELECT id, name, price, quantity, image_path, category, sale_price FROM products ORDER BY id DESC"
+        ).fetchall()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_all_feedbacks() -> list:
+    with closing(get_conn()) as conn:
+        return conn.execute(
+            "SELECT id, customer_name, rating, comment, image_path, created_at FROM feedbacks ORDER BY id DESC"
+        ).fetchall()
 
 
 _page_icon = "🛍️"
@@ -310,8 +327,8 @@ def make_query_url(**params) -> str:
     return "?" + urllib.parse.urlencode(clean)
 
 
-def save_uploaded_image(uploaded_file, prefix: str = "", max_size: int = 960) -> str:
-    """Tự xoay ảnh điện thoại, thu gọn dung lượng và lưu tên duy nhất."""
+def save_uploaded_image(uploaded_file, prefix: str = "", max_size: int = 720) -> str:
+    """Tự xoay ảnh điện thoại, thu gọn dung lượng và lưu WebP nhẹ."""
     uploaded_file.seek(0)
     img = Image.open(uploaded_file)
     img = ImageOps.exif_transpose(img)
@@ -323,11 +340,10 @@ def save_uploaded_image(uploaded_file, prefix: str = "", max_size: int = 960) ->
     else:
         img = img.convert("RGB")
     img.thumbnail((max_size, max_size))
-    filename = f"{prefix}{uuid.uuid4().hex}.jpg"
+    filename = f"{prefix}{uuid.uuid4().hex}.webp"
     file_path = os.path.join(UPLOAD_DIR, filename)
-    img.save(file_path, format="JPEG", quality=82, optimize=True)
+    img.save(file_path, format="WEBP", quality=78, method=6)
     return file_path
-
 
 def safe_remove_file(path: Optional[str]):
     try:
@@ -1571,7 +1587,7 @@ def build_product_card_html(item: tuple, selected_cat: str = "Tất cả") -> st
 
     data_uri = image_to_data_uri(img_path)
     img_html = (
-        f'<img src="{data_uri}" alt="{safe_name}" />'
+        f'<img src="{data_uri}" alt="{safe_name}" loading="lazy" decoding="async" />'
         if data_uri
         else '<span class="no-img">Không có ảnh</span>'
     )
@@ -1839,7 +1855,7 @@ if page == "Gian hàng (Khách)":
                 )
                 data_uri = image_to_data_uri(fb_img_path)
                 img_block = (
-                    f'<div class="fb-img-wrap"><img src="{data_uri}" alt="Feedback từ {safe_author}" /></div>'
+                    f'<div class="fb-img-wrap"><img src="{data_uri}" alt="Feedback từ {safe_author}" loading="lazy" decoding="async" /></div>'
                     if data_uri
                     else ""
                 )
